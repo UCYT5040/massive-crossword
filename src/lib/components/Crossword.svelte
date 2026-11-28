@@ -78,15 +78,6 @@
 			for (let row = header.topLeft[1]; row < header.topLeft[1] + rows.length; row++) {
 				if (row < minY || row > maxY) continue; // Skip rows outside the visible area
 
-				// Draw grid lines
-				if (cellSize >= MIN_CELL_SIZE_FOR_GRID_LINES) {
-					const y = row * cellSize + position.y;
-					ctx.beginPath();
-					ctx.moveTo(position.x, y);
-					ctx.lineTo(width, y);
-					ctx.stroke();
-				}
-
 				for (let col = header.topLeft[0]; col < header.topLeft[0] + rows[0].length; col++) {
 					if (col < minX || col > maxX) continue; // Skip columns outside the visible area
 
@@ -96,6 +87,15 @@
 
 					ctx.fillStyle = cell === header.blockChar ? 'black' : 'white';
 					ctx.fillRect(x, y, cellSize, cellSize);
+				}
+
+				// Draw grid lines
+				if (cellSize >= MIN_CELL_SIZE_FOR_GRID_LINES) {
+					const y = row * cellSize + position.y;
+					ctx.beginPath();
+					ctx.moveTo(position.x, y);
+					ctx.lineTo(width, y);
+					ctx.stroke();
 				}
 			}
 
