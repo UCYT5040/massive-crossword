@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { mkdir, writeFile } from 'node:fs/promises';
+import type { Header } from '../src/lib/header';
 
 const OUTPUT_DIR = './static/chunks';
 
@@ -19,7 +20,7 @@ function getRandomChar() {
 
 // TODO: Add clues
 
-const header_data = {
+const header_data: Header = {
 	version: 1,
 	chunkSize,
 	blockChar: '#',
