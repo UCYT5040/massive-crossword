@@ -9,6 +9,7 @@
 	},
 	"scripts": {
 		"generate": "tsx scripts/generate.ts",
+		"process-dictionaries": "tsx scripts/process-dictionaries.ts",
 		"dev": "vite dev",
 		"build": "vite build",
 		"preview": "vite preview",
@@ -38,5 +39,9 @@
 		"typescript": "^6.0.3",
 		"typescript-eslint": "^8.72.2",
 		"vite": "^8.3.8"
+	},
+	"dependencies": {
+		"csv-parse": "^7.0.3",
+		"csv-stringify": "^6.9.0"
 	}
 }

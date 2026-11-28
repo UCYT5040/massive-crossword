@@ -7,6 +7,8 @@
 	let canvas: HTMLCanvasElement;
 	let ctx: CanvasRenderingContext2D | null = null;
 
+	let fontAtlasCanvas: HTMLCanvasElement;
+
 	let width = $state(0);
 	let height = $state(0);
 
@@ -34,6 +36,12 @@
 	let position = { x: 0, y: 0 };
 	let isDragging = false;
 	let mousePos = { x: 0, y: 0 };
+
+	let atlasDrawn = false;
+
+	function tryDrawAtlas() {
+		if (atlasDrawn) return;
+	}
 
 	const BASE_CELL_SIZE = 20;
 	const MIN_CELL_SIZE = 5; // Minimum cell size to draw grid lines
@@ -223,6 +231,7 @@
 </script>
 
 <canvas
+	id="crosswordCanvas"
 	bind:this={canvas}
 	onwheel={handleWheel}
 	onmousedown={handleMouseDown}
@@ -231,9 +240,15 @@
 	onmouseleave={handleMouseUpOrLeave}
 ></canvas>
 
+<canvas id="fontAtlasCanvas" bind:this={fontAtlasCanvas}></canvas>
+
 <style>
-	canvas {
+	#crosswordCanvas {
 		width: 100%;
 		height: 100%;
+	}
+
+	#fontAtlasCanvas {
+		display: none;
 	}
 </style>
