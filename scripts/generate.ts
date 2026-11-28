@@ -24,6 +24,7 @@ const header_data: Header = {
 	version: 1,
 	chunkSize,
 	blockChar: '#',
+	nonBlockChar: '.',
 	topLeft: [-(chunkSize - 1) / 2, -(chunkSize - 1) / 2]
 };
 
@@ -41,6 +42,42 @@ for (let i = 0; i < chunkSize; i++) {
 	chunk.push(row);
 }
 
-const data = JSON.stringify(header_data) + '\n' + chunk.map((row) => row.join('')).join('\n');
+let preview = '';
+let block: boolean = false;
+let count = 0;
+
+for (let i = 0; i < chunkSize * chunkSize; i++) {
+	const char = chunk[Math.floor(i / chunkSize)][i % chunkSize];
+	if (char === '#') {
+		if (!block) {
+			block = true;
+			if (count > 0) {
+				preview += `${header_data.nonBlockChar}${count}`;
+			}
+			count = 0;
+		}
+		count++;
+	} else {
+		if (block) {
+			block = false;
+			if (count > 0) {
+				preview += `${header_data.blockChar}${count}`;
+			}
+			count = 0;
+		}
+		count++;
+	}
+}
+
+if (count > 0) {
+	if (block) {
+		preview += `${header_data.blockChar}${count}`;
+	} else {
+		preview += `${header_data.nonBlockChar}${count}`;
+	}
+}
+
+const data =
+	JSON.stringify(header_data) + '\n' + preview + '\n' + chunk.map((row) => row.join('')).join('\n');
 
 await writeFile(`${OUTPUT_DIR}/chunk_0_0`, data);

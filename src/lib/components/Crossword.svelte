@@ -36,8 +36,72 @@
 	let mousePos = { x: 0, y: 0 };
 
 	const BASE_CELL_SIZE = 20;
+	const MIN_CELL_SIZE = 5; // Minimum cell size to draw grid lines
 
 	let drawRequested = false;
+	const previewCache = new WeakMap<Chunk, HTMLCanvasElement[]>();
+
+	function getPreviewMipmaps(chunk: Chunk): HTMLCanvasElement[] {
+		const cached = previewCache.get(chunk);
+		if (cached) return cached;
+
+		const { header, preview } = chunk;
+		const size = header.chunkSize;
+		const base = document.createElement('canvas');
+		base.width = size;
+		base.height = size;
+
+		const baseCtx = base.getContext('2d');
+		if (baseCtx) {
+			const img = baseCtx.createImageData(size, size);
+			const data = img.data;
+			const totalPixels = size * size;
+			let pixel = 0;
+			let i = 0;
+
+			while (i < preview.length && pixel < totalPixels) {
+				const isBlock = preview[i++] === header.blockChar;
+				let count = 0;
+				while (i < preview.length) {
+					const code = preview.charCodeAt(i);
+					if (code < 48 || code > 57) break;
+					count = count * 10 + (code - 48);
+					i++;
+				}
+				if (count === 0) count = 1;
+
+				const color = isBlock ? 0 : 255;
+				const end = Math.min(pixel + count, totalPixels);
+				for (; pixel < end; pixel++) {
+					const offset = pixel * 4;
+					data[offset] = color;
+					data[offset + 1] = color;
+					data[offset + 2] = color;
+					data[offset + 3] = 255;
+				}
+			}
+
+			baseCtx.putImageData(img, 0, 0);
+		}
+
+		const mipmaps: HTMLCanvasElement[] = [base];
+		let prev = base;
+		while (prev.width > 1 || prev.height > 1) {
+			const nextW = Math.max(1, Math.floor(prev.width / 2));
+			const nextH = Math.max(1, Math.floor(prev.height / 2));
+			const next = document.createElement('canvas');
+			next.width = nextW;
+			next.height = nextH;
+			const nextCtx = next.getContext('2d');
+			if (!nextCtx) break;
+			nextCtx.drawImage(prev, 0, 0, nextW, nextH);
+			mipmaps.push(next);
+			prev = next;
+		}
+
+		previewCache.set(chunk, mipmaps);
+		return mipmaps;
+	}
 
 	function requestDraw() {
 		if (!drawRequested) {
@@ -52,6 +116,8 @@
 	function draw() {
 		if (!ctx) return;
 
+		ctx.clearRect(0, 0, width, height);
+
 		ctx.strokeStyle = '#444';
 
 		const cellSize = BASE_CELL_SIZE * zoom;
@@ -60,8 +126,6 @@
 		const minY = Math.floor(-position.y / cellSize);
 		const maxX = Math.ceil((width - position.x) / cellSize);
 		const maxY = Math.ceil((height - position.y) / cellSize);
-
-		const MIN_CELL_SIZE_FOR_GRID_LINES = 5; // Minimum cell size to draw grid lines
 
 		for (const chunk of chunks) {
 			const { header, rows } = chunk;
@@ -75,12 +139,28 @@
 				continue; // Skip drawing this chunk if it's outside the visible area
 			}
 
-			for (let row = header.topLeft[1]; row < header.topLeft[1] + rows.length; row++) {
-				if (row < minY || row > maxY) continue; // Skip rows outside the visible area
+			if (cellSize < MIN_CELL_SIZE) {
+				const mipmaps = getPreviewMipmaps(chunk);
+				const level =
+					cellSize >= 1 ? 0 : Math.min(mipmaps.length - 1, Math.floor(-Math.log2(cellSize)));
+				const mip = mipmaps[level];
+				const x = Math.round(header.topLeft[0] * cellSize + position.x);
+				const y = Math.round(header.topLeft[1] * cellSize + position.y);
+				const size = Math.round(header.chunkSize * cellSize);
+				ctx.save();
+				ctx.imageSmoothingEnabled = cellSize < 1;
+				ctx.drawImage(mip, x, y, size, size);
+				ctx.restore();
+				continue;
+			}
 
-				for (let col = header.topLeft[0]; col < header.topLeft[0] + rows[0].length; col++) {
-					if (col < minX || col > maxX) continue; // Skip columns outside the visible area
+			const startRow = Math.max(header.topLeft[1], minY);
+			const endRow = Math.min(header.topLeft[1] + rows.length, maxY);
+			const startCol = Math.max(header.topLeft[0], minX);
+			const endCol = Math.min(header.topLeft[0] + rows[0].length, maxX);
 
+			for (let row = startRow; row < endRow; row++) {
+				for (let col = startCol; col < endCol; col++) {
 					const cell = rows[row - header.topLeft[1]][col - header.topLeft[0]];
 					const x = col * cellSize + position.x;
 					const y = row * cellSize + position.y;
@@ -88,27 +168,27 @@
 					ctx.fillStyle = cell === header.blockChar ? 'black' : 'white';
 					ctx.fillRect(x, y, cellSize, cellSize);
 				}
-
-				// Draw grid lines
-				if (cellSize >= MIN_CELL_SIZE_FOR_GRID_LINES) {
-					const y = row * cellSize + position.y;
-					ctx.beginPath();
-					ctx.moveTo(position.x, y);
-					ctx.lineTo(width, y);
-					ctx.stroke();
-				}
 			}
 
-			// Draw vertical grid lines
-			if (cellSize >= MIN_CELL_SIZE_FOR_GRID_LINES) {
-				for (let col = header.topLeft[0]; col < header.topLeft[0] + rows[0].length; col++) {
-					if (col < minX || col > maxX) continue; // Skip columns outside the visible area
-					const x = col * cellSize + position.x;
-					ctx.beginPath();
-					ctx.moveTo(x, position.y);
-					ctx.lineTo(x, height);
-					ctx.stroke();
+			// Draw grid lines across the visible portion of the chunk
+			if (cellSize >= MIN_CELL_SIZE && startRow < endRow && startCol < endCol) {
+				const gridLeft = Math.max(0, startCol * cellSize + position.x);
+				const gridRight = Math.min(width, endCol * cellSize + position.x);
+				const gridTop = Math.max(0, startRow * cellSize + position.y);
+				const gridBottom = Math.min(height, endRow * cellSize + position.y);
+
+				ctx.beginPath();
+				for (let row = startRow; row <= endRow; row++) {
+					const y = row * cellSize + position.y;
+					ctx.moveTo(gridLeft, y);
+					ctx.lineTo(gridRight, y);
 				}
+				for (let col = startCol; col <= endCol; col++) {
+					const x = col * cellSize + position.x;
+					ctx.moveTo(x, gridTop);
+					ctx.lineTo(x, gridBottom);
+				}
+				ctx.stroke();
 			}
 		}
 	}
