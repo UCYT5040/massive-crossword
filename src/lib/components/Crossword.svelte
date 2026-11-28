@@ -67,7 +67,7 @@
 		atlasDrawn = true;
 	}
 
-	function drawAtlasChar(char: string, x: number, y: number) {
+	function drawAtlasChar(char: string, x: number, y: number, cellSize: number) {
 		tryDrawAtlas();
 
 		if (!atlasDrawn || !ctx) return;
@@ -80,7 +80,7 @@
 		const sw = ATLAS_FONT_SIZE;
 		const sh = ATLAS_FONT_SIZE;
 
-		ctx.drawImage(fontAtlasCanvas, sx, sy, sw, sh, x, y, sw, sh);
+		ctx.drawImage(fontAtlasCanvas, sx, sy, sw, sh, x, y, cellSize, cellSize);
 	}
 
 	const BASE_CELL_SIZE = 20;
@@ -217,7 +217,7 @@
 					ctx.fillRect(x, y, cellSize, cellSize);
 
 					if (cell !== header.blockChar && cell !== ' ') {
-						drawAtlasChar(cell, x, y);
+						drawAtlasChar(cell, x, y, cellSize);
 					}
 				}
 			}
