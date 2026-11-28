@@ -169,7 +169,7 @@ for (let chunkIndexY = firstChunkIndexY; chunkIndexY <= lastChunkIndexY; chunkIn
 		}
 
 		// We will ignore words that span multiple chunks for now
-		// TODO: fix cross chunk words
+		// TODO: Future optimization: remember what chunks each word is in when placing them
 
 		const chunkMinX = chunkStartX;
 		const chunkMaxX = chunkStartX + chunkSize - 1;
@@ -187,18 +187,17 @@ for (let chunkIndexY = firstChunkIndexY; chunkIndexY <= lastChunkIndexY; chunkIn
 				endY = y + entry.termPair[0].length - 1;
 			}
 
-			if (
-				x >= chunkMinX &&
-				x <= chunkMaxX &&
-				y >= chunkMinY &&
-				y <= chunkMaxY &&
-				endX >= chunkMinX &&
-				endX <= chunkMaxX &&
-				endY >= chunkMinY &&
-				endY <= chunkMaxY
-			) {
+			if (endX >= chunkMinX && x <= chunkMaxX && endY >= chunkMinY && y <= chunkMaxY) {
 				// Place the word in the chunk
-				for (let i = 0; i < entry.termPair[0].length; i++) {
+				let startI, endI;
+				if (entry.direction === 'horizontal') {
+					startI = Math.max(0, chunkMinX - x);
+					endI = Math.min(entry.termPair[0].length - 1, chunkMaxX - x);
+				} else {
+					startI = Math.max(0, chunkMinY - y);
+					endI = Math.min(entry.termPair[0].length - 1, chunkMaxY - y);
+				}
+				for (let i = startI; i <= endI; i++) {
 					const char = entry.termPair[0][i];
 					const charX = entry.direction === 'horizontal' ? x + i : x;
 					const charY = entry.direction === 'horizontal' ? y : y + i;
