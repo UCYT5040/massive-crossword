@@ -10,6 +10,7 @@
 	"scripts": {
 		"generate": "tsx scripts/generate.ts",
 		"process-dictionaries": "tsx scripts/process-dictionaries.ts",
+		"embed-dictionaries": "uv run --no-project scripts/embed-dictionaries.py",
 		"dev": "vite dev",
 		"build": "vite build",
 		"preview": "vite preview",

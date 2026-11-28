@@ -1,0 +1,14 @@
+{
+	"version": 1,
+	"sourceFile": "dictionary1.csv",
+	"sourceSha256": "887fcce7d34ad44ede3479e4a8ecd2a8ffb2e35e61458cfa34945bf5c922716d",
+	"model": "BAAI/bge-small-en-v1.5",
+	"dimensions": 384,
+	"dtype": "float32",
+	"endianness": "little",
+	"normalized": true,
+	"textFormat": "{term}: {clue}",
+	"totalRows": 5633,
+	"embeddedRows": 5633,
+	"complete": true
+}
