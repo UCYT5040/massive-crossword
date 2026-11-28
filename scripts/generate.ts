@@ -16,7 +16,7 @@ let chunkSize = parseInt(process.env.CHUNK_SIZE ?? '') || 257;
 
 if (chunkSize % 2 === 0) chunkSize++;
 
-let halfChunkSize = Math.floor(chunkSize / 2);
+const halfChunkSize = Math.floor(chunkSize / 2);
 
 /* Seed words:
 - Pick the N longest words from the primary dictionaries
@@ -25,11 +25,11 @@ let halfChunkSize = Math.floor(chunkSize / 2);
 */
 
 const N = 10;
-const R = 400;
+const R = 300;
 const PRIMARY_DICTIONARIES = ['dictionary1'];
 const SECONDARY_DICTIONARIES = ['dictionary2'];
 
-let [primaryDictionaries, secondaryDictionaries] = await Promise.all([
+const [primaryDictionaries, secondaryDictionaries] = await Promise.all([
 	Promise.all(PRIMARY_DICTIONARIES.map((dictName) => loadDictionary(dictName))),
 	Promise.all(SECONDARY_DICTIONARIES.map((dictName) => loadDictionary(dictName)))
 ]);

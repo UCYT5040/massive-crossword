@@ -32,6 +32,9 @@
 		};
 	});
 
+	const MIN_ZOOM = 0.05;
+	const MAX_ZOOM = 10;
+
 	let zoom = 1;
 	let position = { x: 0, y: 0 };
 	let isDragging = false;
@@ -245,7 +248,20 @@
 	function handleWheel(event: WheelEvent) {
 		event.preventDefault();
 		const zoomFactor = 0.1;
-		const newZoom = Math.max(0.1, zoom - (event.deltaY * zoomFactor) / 100);
+		const newZoom = Math.max(
+			MIN_ZOOM,
+			Math.min(MAX_ZOOM, zoom - (event.deltaY * zoomFactor) / 100)
+		);
+		if (newZoom === zoom) return;
+
+		const mouseX = event.clientX;
+		const mouseY = event.clientY;
+		const worldX = (mouseX - position.x) / zoom;
+		const worldY = (mouseY - position.y) / zoom;
+
+		position.x = mouseX - worldX * newZoom;
+		position.y = mouseY - worldY * newZoom;
+
 		zoom = newZoom;
 		requestDraw();
 	}
