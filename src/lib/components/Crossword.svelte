@@ -39,8 +39,45 @@
 
 	let atlasDrawn = false;
 
+	const ATLAS_FONT_SIZE = 16;
+	const ATLAS_PADDING = 2;
+	const ATLAS_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
 	function tryDrawAtlas() {
 		if (atlasDrawn) return;
+
+		fontAtlasCanvas.width = ATLAS_CHARS.length * (ATLAS_FONT_SIZE + ATLAS_PADDING);
+		fontAtlasCanvas.height = ATLAS_FONT_SIZE;
+
+		const atlasCtx = fontAtlasCanvas.getContext('2d');
+		if (!atlasCtx) return;
+
+		atlasCtx.font = `${ATLAS_FONT_SIZE}px monospace`;
+		atlasCtx.fillStyle = 'black';
+
+		for (let i = 0; i < ATLAS_CHARS.length; i++) {
+			const char = ATLAS_CHARS[i];
+			const x = i * (ATLAS_FONT_SIZE + ATLAS_PADDING);
+			atlasCtx.fillText(char, x, ATLAS_FONT_SIZE);
+		}
+
+		atlasDrawn = true;
+	}
+
+	function drawAtlasChar(char: string, x: number, y: number) {
+		tryDrawAtlas();
+
+		if (!atlasDrawn || !ctx) return;
+
+		const index = ATLAS_CHARS.indexOf(char.toUpperCase());
+		if (index === -1) return;
+
+		const sx = index * (ATLAS_FONT_SIZE + ATLAS_PADDING);
+		const sy = 0;
+		const sw = ATLAS_FONT_SIZE;
+		const sh = ATLAS_FONT_SIZE;
+
+		ctx.drawImage(fontAtlasCanvas, sx, sy, sw, sh, x, y, sw, sh);
 	}
 
 	const BASE_CELL_SIZE = 20;
@@ -175,6 +212,10 @@
 
 					ctx.fillStyle = cell === header.blockChar ? 'black' : 'white';
 					ctx.fillRect(x, y, cellSize, cellSize);
+
+					if (cell !== header.blockChar && cell !== ' ') {
+						drawAtlasChar(cell, x, y);
+					}
 				}
 			}
 
