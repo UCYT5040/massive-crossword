@@ -6,6 +6,8 @@ Terms are vector embedded so that similar terms are placed near each other in th
 
 ## Current Limitations
 
+**Previews (i.e., the grid when you zoom out far) do not load properly on Vercel (or any other serverless platform).** This will be fixed once I switch to a proper storage solution.
+
 1. Generation is slow.
 2. Clues from `dictionary2` are very low quality: I will work to generate better clues in the future.
 3. Crosswords are not playable: you can only view the solved crossword to see the layout.
