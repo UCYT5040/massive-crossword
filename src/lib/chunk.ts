@@ -4,6 +4,7 @@ export interface Chunk {
 	header: Header;
 	rows: string[];
 	preview: string;
+	key: string;
 }
 
 export type ChunkPreview = Omit<Chunk, 'rows'>;

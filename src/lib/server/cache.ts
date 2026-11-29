@@ -1,17 +1,11 @@
-import { getChunkKey, getChunkPath, type ChunkPreview } from '#lib/chunk.ts';
+import { getChunkKey, type ChunkPreview } from '#lib/chunk.ts';
 import type { Header } from '#lib/header.ts';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 
-const chunkCache: Record<string, { header: Header; preview: string }> = {};
+const chunkCache: Record<string, ChunkPreview> = {};
 
-export async function getChunk(
-	chunkX: number,
-	chunkY: number
-): Promise<{
-	header: Header;
-	preview: string;
-} | null> {
+export async function getChunk(chunkX: number, chunkY: number): Promise<ChunkPreview | null> {
 	const chunkKey = getChunkKey(chunkX, chunkY);
 	if (chunkCache[chunkKey]) {
 		return chunkCache[chunkKey];
@@ -44,7 +38,8 @@ export async function getChunk(
 
 	const data = {
 		header: JSON.parse(lines[0]) as Header,
-		preview: lines[1]
+		preview: lines[1],
+		key: chunkKey
 	};
 	chunkCache[chunkKey] = data;
 	return data;
@@ -86,7 +81,7 @@ export async function getServerPreviewData(
 	}
 
 	const chunks = (await Promise.all(chunkPromises)).filter(
-		(chunk): chunk is { header: Header; preview: string } => !!chunk
+		(chunk): chunk is ChunkPreview => !!chunk
 	);
 	return chunks;
 }

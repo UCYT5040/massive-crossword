@@ -45,7 +45,8 @@ export async function getFullChunks(
 
 					return {
 						header: headerData,
-						rows
+						rows,
+                        key: getChunkKey(x, y),
 					};
 				})
 			);

@@ -367,11 +367,18 @@
 
 			// TODO: Pass existing chunks here to prevent reloading chunks we already have
 			await Promise.all([
-				getFullChunks(fetch, cameraX, cameraY, cameraWidth, cameraHeight),
+				getFullChunks(
+					fetch,
+					cameraX,
+					cameraY,
+					cameraWidth,
+					cameraHeight,
+					chunks.map((c) => c.key)
+				),
 				getPreviews(fetch, cameraX, cameraY, cameraWidth, cameraHeight)
 			]).then(([newChunks, newPreviews]) => {
-				chunks = newChunks;
-				previews = newPreviews;
+				chunks = [...chunks, ...newChunks];
+				previews = [...previews, ...newPreviews];
 				requestDraw();
 			});
 		}
