@@ -6,3 +6,11 @@
 </script>
 
 <Crossword chunks={data.chunks} previews={data.preview} />
+
+<style>
+	:global(body) {
+		margin: 0;
+		padding: 0;
+		height: 100vh;
+	}
+</style>
