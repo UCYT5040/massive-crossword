@@ -390,13 +390,13 @@
 			const dy = event.clientY - mousePos.y;
 			position = { x: position.x + dx, y: position.y + dy };
 			mousePos = { x: event.clientX, y: event.clientY };
-			void maybeLoadData();
 			requestDraw();
 		}
 	}
 
 	function handleMouseUpOrLeave() {
 		isDragging = false;
+		void maybeLoadData();
 	}
 </script>
 
