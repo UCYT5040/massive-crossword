@@ -5,4 +5,4 @@
 	const { data }: PageProps = $props();
 </script>
 
-<Crossword chunks={data.chunks} />
+<Crossword chunks={data.chunks} previews={data.preview} />

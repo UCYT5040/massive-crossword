@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { Chunk } from '../chunk';
+	import { SvelteSet } from 'svelte/reactivity';
+	import type { ChunkPreview, ChunkFull } from '#lib/chunk.ts';
 
-	let { chunks }: { chunks: Chunk[] } = $props();
+	let { chunks = [], previews }: { chunks?: ChunkFull[]; previews: ChunkPreview[] } = $props();
 
 	let canvas: HTMLCanvasElement;
 	let ctx: CanvasRenderingContext2D | null = null;
@@ -87,9 +88,9 @@
 	const MIN_CELL_SIZE = 5; // Minimum cell size to draw grid lines
 
 	let drawRequested = false;
-	const previewCache = new WeakMap<Chunk, HTMLCanvasElement[]>();
+	const previewCache = new WeakMap<ChunkPreview, HTMLCanvasElement[]>();
 
-	function getPreviewMipmaps(chunk: Chunk): HTMLCanvasElement[] {
+	function getPreviewMipmaps(chunk: ChunkPreview): HTMLCanvasElement[] {
 		const cached = previewCache.get(chunk);
 		if (cached) return cached;
 
@@ -161,6 +162,90 @@
 		}
 	}
 
+	$effect(() => {
+		if (previews.length >= 0 && chunks.length >= 0 && ctx) {
+			requestDraw();
+		}
+	});
+
+	function drawGridLines(
+		startRow: number,
+		endRow: number,
+		startCol: number,
+		endCol: number,
+		cellSize: number
+	) {
+		if (!ctx || cellSize < MIN_CELL_SIZE || startRow >= endRow || startCol >= endCol) return;
+
+		const gridLeft = Math.max(0, startCol * cellSize + position.x);
+		const gridRight = Math.min(width, endCol * cellSize + position.x);
+		const gridTop = Math.max(0, startRow * cellSize + position.y);
+		const gridBottom = Math.min(height, endRow * cellSize + position.y);
+
+		ctx.beginPath();
+		for (let row = startRow; row <= endRow; row++) {
+			const y = row * cellSize + position.y;
+			ctx.moveTo(gridLeft, y);
+			ctx.lineTo(gridRight, y);
+		}
+		for (let col = startCol; col <= endCol; col++) {
+			const x = col * cellSize + position.x;
+			ctx.moveTo(x, gridTop);
+			ctx.lineTo(x, gridBottom);
+		}
+		ctx.stroke();
+	}
+
+	function drawPreviewChunk(
+		previewChunk: ChunkPreview,
+		cellSize: number,
+		minX: number,
+		maxX: number,
+		minY: number,
+		maxY: number
+	) {
+		if (!ctx) return;
+
+		const { header } = previewChunk;
+		const size = header.chunkSize;
+		const chunkLeft = header.topLeft[0];
+		const chunkTop = header.topLeft[1];
+
+		if (chunkLeft + size < minX || chunkLeft > maxX || chunkTop + size < minY || chunkTop > maxY) {
+			return;
+		}
+
+		const mipmaps = getPreviewMipmaps(previewChunk);
+
+		if (cellSize < MIN_CELL_SIZE) {
+			const level =
+				cellSize >= 1 ? 0 : Math.min(mipmaps.length - 1, Math.floor(-Math.log2(cellSize)));
+			const mip = mipmaps[level];
+			const x = Math.round(chunkLeft * cellSize + position.x);
+			const y = Math.round(chunkTop * cellSize + position.y);
+			const drawSize = Math.round(size * cellSize);
+			ctx.save();
+			ctx.imageSmoothingEnabled = cellSize < 1;
+			ctx.drawImage(mip, x, y, drawSize, drawSize);
+			ctx.restore();
+			return;
+		}
+
+		const x = chunkLeft * cellSize + position.x;
+		const y = chunkTop * cellSize + position.y;
+		const drawSize = size * cellSize;
+		ctx.save();
+		ctx.imageSmoothingEnabled = false;
+		ctx.drawImage(mipmaps[0], x, y, drawSize, drawSize);
+		ctx.restore();
+
+		const startRow = Math.max(chunkTop, minY);
+		const endRow = Math.min(chunkTop + size, maxY);
+		const startCol = Math.max(chunkLeft, minX);
+		const endCol = Math.min(chunkLeft + size, maxX);
+		drawGridLines(startRow, endRow, startCol, endCol, cellSize);
+	}
+
 	function draw() {
 		if (!ctx) return;
 
@@ -175,6 +260,24 @@
 		const maxX = Math.ceil((width - position.x) / cellSize);
 		const maxY = Math.ceil((height - position.y) / cellSize);
 
+		if (cellSize < MIN_CELL_SIZE) {
+			for (const previewChunk of previews) {
+				drawPreviewChunk(previewChunk, cellSize, minX, maxX, minY, maxY);
+			}
+			return;
+		}
+
+		const fullChunkKeys = new SvelteSet<string>();
+		for (const chunk of chunks) {
+			fullChunkKeys.add(`${chunk.header.topLeft[0]}_${chunk.header.topLeft[1]}`);
+		}
+
+		for (const previewChunk of previews) {
+			const [left, top] = previewChunk.header.topLeft;
+			if (fullChunkKeys.has(`${left}_${top}`)) continue;
+			drawPreviewChunk(previewChunk, cellSize, minX, maxX, minY, maxY);
+		}
+
 		for (const chunk of chunks) {
 			const { header, rows } = chunk;
 
@@ -185,21 +288,6 @@
 				header.topLeft[1] > maxY
 			) {
 				continue; // Skip drawing this chunk if it's outside the visible area
-			}
-
-			if (cellSize < MIN_CELL_SIZE) {
-				const mipmaps = getPreviewMipmaps(chunk);
-				const level =
-					cellSize >= 1 ? 0 : Math.min(mipmaps.length - 1, Math.floor(-Math.log2(cellSize)));
-				const mip = mipmaps[level];
-				const x = Math.round(header.topLeft[0] * cellSize + position.x);
-				const y = Math.round(header.topLeft[1] * cellSize + position.y);
-				const size = Math.round(header.chunkSize * cellSize);
-				ctx.save();
-				ctx.imageSmoothingEnabled = cellSize < 1;
-				ctx.drawImage(mip, x, y, size, size);
-				ctx.restore();
-				continue;
 			}
 
 			const startRow = Math.max(header.topLeft[1], minY);
@@ -222,26 +310,7 @@
 				}
 			}
 
-			// Draw grid lines across the visible portion of the chunk
-			if (cellSize >= MIN_CELL_SIZE && startRow < endRow && startCol < endCol) {
-				const gridLeft = Math.max(0, startCol * cellSize + position.x);
-				const gridRight = Math.min(width, endCol * cellSize + position.x);
-				const gridTop = Math.max(0, startRow * cellSize + position.y);
-				const gridBottom = Math.min(height, endRow * cellSize + position.y);
-
-				ctx.beginPath();
-				for (let row = startRow; row <= endRow; row++) {
-					const y = row * cellSize + position.y;
-					ctx.moveTo(gridLeft, y);
-					ctx.lineTo(gridRight, y);
-				}
-				for (let col = startCol; col <= endCol; col++) {
-					const x = col * cellSize + position.x;
-					ctx.moveTo(x, gridTop);
-					ctx.lineTo(x, gridBottom);
-				}
-				ctx.stroke();
-			}
+			drawGridLines(startRow, endRow, startCol, endCol, cellSize);
 		}
 	}
 
