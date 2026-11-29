@@ -1,10 +1,10 @@
 import type { Header } from '#lib/header.ts';
 import type { PageLoad } from './$types';
 
-const MIN_CHUNK_X = -2;
-const MAX_CHUNK_X = 2;
-const MIN_CHUNK_Y = -1;
-const MAX_CHUNK_Y = 1;
+const MIN_CHUNK_X = -5;
+const MAX_CHUNK_X = 5;
+const MIN_CHUNK_Y = -5;
+const MAX_CHUNK_Y = 5;
 
 async function fetchChunk(
 	fetch: typeof window.fetch, // technically wrong but it matches
@@ -37,5 +37,5 @@ export const load: PageLoad = async ({ fetch }) => {
 		)
 	);
 
-	return {chunks};
+	return { chunks };
 };
