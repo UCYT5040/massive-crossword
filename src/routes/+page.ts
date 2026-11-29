@@ -1,3 +1,4 @@
+import type { Chunk } from '#lib/chunk.ts';
 import type { Header } from '#lib/header.ts';
 import type { PageLoad } from './$types';
 
@@ -10,7 +11,7 @@ async function fetchChunk(
 	fetch: typeof window.fetch, // technically wrong but it matches
 	chunkX: number,
 	chunkY: number
-): Promise<string> {
+): Promise<Chunk> {
 	const chunkXStr = chunkX.toString().replace('-', 'm');
 	const chunkYStr = chunkY.toString().replace('-', 'm');
 	const chunkPath = `/chunks/chunk_${chunkXStr}_${chunkYStr}`;
