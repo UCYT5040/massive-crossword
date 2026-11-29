@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import type { ChunkPreview, ChunkFull } from '#lib/chunk.ts';
+	import { getPreviews, getFullChunks } from '#lib/loading.ts';
 
 	let { chunks = [], previews }: { chunks?: ChunkFull[]; previews: ChunkPreview[] } = $props();
 
@@ -96,6 +97,7 @@
 
 		const { header, preview } = chunk;
 		const size = header.chunkSize;
+		knownChunkSize = size; // Update known chunk size based on the first preview chunk
 		const base = document.createElement('canvas');
 		base.width = size;
 		base.height = size;
@@ -341,12 +343,47 @@
 		requestDraw();
 	}
 
+	// These are floats
+	let lastChunkX = 0;
+	let lastChunkY = 0;
+	let knownChunkSize = 0;
+
+	// This does not care about zoom
+	async function maybeLoadData() {
+		// Get current camera position in chunk coordinates
+		const cameraX = -position.x / knownChunkSize;
+		const cameraY = -position.y / knownChunkSize;
+
+		if (
+			Math.floor(cameraX) !== Math.floor(lastChunkX) ||
+			Math.floor(cameraY) !== Math.floor(lastChunkY)
+		) {
+			// Camera has moved to a new chunk, load new data
+			lastChunkX = cameraX;
+			lastChunkY = cameraY;
+
+			const cameraWidth = width / knownChunkSize;
+			const cameraHeight = height / knownChunkSize;
+
+			// TODO: Pass existing chunks here to prevent reloading chunks we already have
+			await Promise.all([
+				getFullChunks(fetch, cameraX, cameraY, cameraWidth, cameraHeight),
+				getPreviews(fetch, cameraX, cameraY, cameraWidth, cameraHeight)
+			]).then(([newChunks, newPreviews]) => {
+				chunks = newChunks;
+				previews = newPreviews;
+				requestDraw();
+			});
+		}
+	}
+
 	function handleMouseMove(event: MouseEvent) {
 		if (isDragging) {
 			const dx = event.clientX - mousePos.x;
 			const dy = event.clientY - mousePos.y;
 			position = { x: position.x + dx, y: position.y + dy };
 			mousePos = { x: event.clientX, y: event.clientY };
+			void maybeLoadData();
 			requestDraw();
 		}
 	}

@@ -1,4 +1,4 @@
-import { getChunkKey, getChunkPath, type ChunkFull } from '#lib/chunk.ts';
+import { getChunkKey, getChunkPath, type ChunkFull, type ChunkPreview } from '#lib/chunk.ts';
 import type { Header } from './header';
 
 const FULL_CHUNK_PADDING = 1; // Number of chunks to load around the camera view for preview data
@@ -54,4 +54,23 @@ export async function getFullChunks(
 
 	const chunks = (await Promise.all(chunkPromises)).filter((chunk): chunk is ChunkFull => !!chunk);
 	return chunks;
+}
+
+export async function getPreviews(
+	fetch: typeof window.fetch,
+	cameraX: number,
+	cameraY: number,
+	cameraWidth: number,
+	cameraHeight: number
+): Promise<ChunkPreview[]> {
+	const response = await fetch(
+		`/load/previews?chunkX=${cameraX}&chunkY=${cameraY}&cameraWidth=${cameraWidth}&cameraHeight=${cameraHeight}`
+	);
+
+	if (!response.ok) {
+		throw new Error(`Failed to fetch preview data: ${response.statusText}`);
+	}
+
+	const data = (await response.json()) as ChunkPreview[];
+	return data;
 }
