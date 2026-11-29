@@ -19,6 +19,7 @@ interface PuzzleTerm {
 
 interface PuzzleEntry {
 	termPair: [string, string];
+	ref: EmbeddingRef;
 	position: Position;
 	direction: Direction;
 }
@@ -26,6 +27,8 @@ interface PuzzleEntry {
 interface PuzzleState {
 	entries: PuzzleEntry[];
 	cells: Map<number, string>;
+	cellH: Map<number, EmbeddingRef>;
+	cellV: Map<number, EmbeddingRef>;
 	blocked: Set<number>;
 	usedTerms: Set<string>;
 }
@@ -35,10 +38,20 @@ interface TaggedDictionary {
 	isPrimary: boolean;
 }
 
-interface ScoredTerm {
+interface ValidTermInfo {
 	termPair: [string, string];
-	score: number;
-	letterMask: number;
+	ref: EmbeddingRef;
+}
+
+type ValidTermsMap = Map<string, ValidTermInfo>;
+
+interface TermCatalog {
+	termPairs: [string, string][];
+	refs: EmbeddingRef[];
+	isPrimary: Uint8Array;
+	letterMasks: Int32Array;
+	baseScores: Float32Array;
+	maxWordLength: number;
 }
 
 interface FixedCell {
@@ -49,6 +62,11 @@ interface FixedCell {
 interface AxisSlot {
 	startIdx: number;
 	fixedCells: FixedCell[];
+	intersections: number;
+	crossWordCount: number;
+	intersectedRefs: EmbeddingRef[];
+	staticBonus: number;
+	maxLocalBonus: number;
 }
 
 interface AxisConstraints {
@@ -67,7 +85,9 @@ interface AxisConstraints {
 
 interface Candidate {
 	score: number;
+	termId: number;
 	termPair: [string, string];
+	ref: EmbeddingRef;
 	direction: Direction;
 	startOffset: number;
 }
@@ -79,12 +99,29 @@ interface Bounds {
 	maxY: number;
 }
 
+interface SeedSearchState {
+	byLength: (Int32Array | undefined)[];
+	seedScores: Float32Array;
+	posIndex: (Int32Array[][] | undefined)[];
+	startIndices: number[];
+	maxWordLength: number;
+	maxPostingLen: number;
+}
+
+interface AxisRayScan {
+	chars: string[];
+	masks: number[];
+	prefixes: string[];
+	suffixes: string[];
+	hasPerpConstraints: boolean;
+}
+
 const OUTPUT_DIR = './static/chunks';
 const N = 10;
 const R = 300;
 const PRIMARY_DICTIONARIES = ['dictionary1'];
 const SECONDARY_DICTIONARIES = ['dictionary2'];
-const FILL_IN_ROUNDS = 1000; // TODO: make automatic
+const FILL_IN_ROUNDS = 25; // TODO: make automatic
 const MAX_FILL_IN_LENGTH = 16;
 const MIN_WORD_LENGTH = 3;
 const NUM_CANDIDATES = 10;
@@ -92,6 +129,16 @@ const COORD_OFFSET = 1_000_000;
 const COORD_STRIDE = 2_000_000;
 const CHAR_CODE_A = 97;
 const ALL_LETTERS_MASK = (1 << 26) - 1;
+
+const PRIMARY_BONUS = 10;
+const LENGTH_BONUS = 0.1;
+const INTERSECTION_BONUS = 2.5;
+const CROSS_WORD_BONUS = 2.0;
+const LOCAL_SIMILARITY_WEIGHT = 1.5;
+const CROSSING_FREEDOM_WEIGHT = 1.5;
+const UNCROSSABLE_CELL_PENALTY = 0.3;
+const DEAD_NEIGHBOR_PENALTY = 0.5;
+const REUSED_BLOCK_BONUS = 0.4;
 
 function positionKey(x: number, y: number): number {
 	return (x + COORD_OFFSET) * COORD_STRIDE + (y + COORD_OFFSET);
@@ -102,17 +149,73 @@ function resolveChunkSize(): number {
 	return parsed % 2 === 0 ? parsed + 1 : parsed;
 }
 
-function buildValidTermsMap(dictionaries: TaggedDictionary[]): Map<string, [string, string]> {
-	const validTerms = new Map<string, [string, string]>();
+function computeLetterMask(word: string): number {
+	let mask = 0;
+	for (let i = 0; i < word.length; i++) {
+		const bit = word.charCodeAt(i) - CHAR_CODE_A;
+		if (bit < 0 || bit >= 26) return 0;
+		mask |= 1 << bit;
+	}
+	return mask;
+}
+
+function buildValidTermsMap(dictionaries: TaggedDictionary[]): ValidTermsMap {
+	const validTerms: ValidTermsMap = new Map();
 	for (const { dict } of dictionaries) {
 		for (let i = 0; i < dict.terms.length; i++) {
 			const termPair = dict.terms[i];
 			const word = termPair[0];
 			if (word.length < MIN_WORD_LENGTH || validTerms.has(word)) continue;
-			validTerms.set(word, termPair);
+			validTerms.set(word, {
+				termPair,
+				ref: { embeddings: dict.embeddings, index: i }
+			});
 		}
 	}
 	return validTerms;
+}
+
+function buildTermCatalog(dictionaries: TaggedDictionary[]): TermCatalog {
+	const termPairs: [string, string][] = [];
+	const refs: EmbeddingRef[] = [];
+	const isPrimaryList: number[] = [];
+	const letterMaskList: number[] = [];
+	const baseScoreList: number[] = [];
+	const seen = new Set<string>();
+	let maxWordLength = 0;
+
+	for (const { dict, isPrimary } of dictionaries) {
+		const primaryFlag = isPrimary ? 1 : 0;
+		const bonus = isPrimary ? PRIMARY_BONUS : 0;
+		const terms = dict.terms;
+		for (let i = 0; i < terms.length; i++) {
+			const termPair = terms[i];
+			const word = termPair[0];
+			if (word.length < MIN_WORD_LENGTH || seen.has(word)) continue;
+
+			const mask = computeLetterMask(word);
+			if (mask === 0) continue;
+
+			seen.add(word);
+			termPairs.push(termPair);
+			refs.push({ embeddings: dict.embeddings, index: i });
+			isPrimaryList.push(primaryFlag);
+			letterMaskList.push(mask);
+			baseScoreList.push(bonus + word.length * LENGTH_BONUS);
+			if (word.length > maxWordLength) {
+				maxWordLength = word.length;
+			}
+		}
+	}
+
+	return {
+		termPairs,
+		refs,
+		isPrimary: Uint8Array.from(isPrimaryList),
+		letterMasks: Int32Array.from(letterMaskList),
+		baseScores: Float32Array.from(baseScoreList),
+		maxWordLength
+	};
 }
 
 /* Seed words:
@@ -175,13 +278,16 @@ function addEntryToPuzzle(state: PuzzleState, entry: PuzzleEntry): void {
 
 	const stepX = entry.direction === 'horizontal' ? 1 : 0;
 	const stepY = entry.direction === 'vertical' ? 1 : 0;
+	const axisCellMap = entry.direction === 'horizontal' ? state.cellH : state.cellV;
 
 	// End-caps immediately before/after a word must remain blank/blocked so words never merge end-to-end
 	state.blocked.add(positionKey(x - stepX, y - stepY));
 	state.blocked.add(positionKey(x + word.length * stepX, y + word.length * stepY));
 
 	for (let i = 0; i < word.length; i++) {
-		state.cells.set(positionKey(x + i * stepX, y + i * stepY), word[i]);
+		const key = positionKey(x + i * stepX, y + i * stepY);
+		state.cells.set(key, word[i]);
+		axisCellMap.set(key, entry.ref);
 	}
 }
 
@@ -189,6 +295,8 @@ function placeSeedTermsInCircle(seedTerms: PuzzleTerm[], radius: number): Puzzle
 	const state: PuzzleState = {
 		entries: [],
 		cells: new Map(),
+		cellH: new Map(),
+		cellV: new Map(),
 		blocked: new Set(),
 		usedTerms: new Set()
 	};
@@ -208,6 +316,7 @@ function placeSeedTermsInCircle(seedTerms: PuzzleTerm[], radius: number): Puzzle
 
 		addEntryToPuzzle(state, {
 			termPair: seedTerm.termPair,
+			ref: seedTerm.ref,
 			position: [x, y],
 			direction
 		});
@@ -295,36 +404,11 @@ function scanPerpSegment(
 	return segment;
 }
 
-interface SeedSearchState {
-	byLength: ScoredTerm[][];
-	posIndex: number[][][][];
-	startIndices: number[];
-	maxWordLength: number;
-}
-
-interface AxisRayScan {
-	chars: string[];
-	masks: number[];
-	prefixes: string[];
-	suffixes: string[];
-	hasPerpConstraints: boolean;
-}
-
-function computeLetterMask(word: string): number {
-	let mask = 0;
-	for (let i = 0; i < word.length; i++) {
-		const bit = word.charCodeAt(i) - CHAR_CODE_A;
-		if (bit < 0 || bit >= 26) return 0;
-		mask |= 1 << bit;
-	}
-	return mask;
-}
-
 function computeCellAllowedMask(
 	prefix: string,
 	suffix: string,
 	state: PuzzleState,
-	validTerms: Map<string, [string, string]>
+	validTerms: ValidTermsMap
 ): number {
 	if (prefix.length === 0 && suffix.length === 0) return ALL_LETTERS_MASK;
 	if (prefix.length + 1 + suffix.length < MIN_WORD_LENGTH) return 0;
@@ -348,7 +432,7 @@ function scanAxisRay(
 	stepD: number,
 	maxSteps: number,
 	state: PuzzleState,
-	validTerms: Map<string, [string, string]>
+	validTerms: ValidTermsMap
 ): AxisRayScan {
 	const perpX = stepY;
 	const perpY = stepX;
@@ -393,14 +477,23 @@ function scanAxisRay(
 }
 
 function buildAxisSlots(
+	x: number,
+	y: number,
+	direction: Direction,
 	line: string,
 	originOffset: number,
 	allowedMasks: Int32Array,
 	hasLetterBeforeStart: boolean,
-	hasLetterAfterEnd: boolean
+	hasLetterAfterEnd: boolean,
+	perpPrefixes: string[],
+	perpSuffixes: string[],
+	state: PuzzleState
 ): { slotsByLength: AxisSlot[][]; maxSlotLength: number } {
 	const slotsByLength: AxisSlot[][] = [];
 	let maxSlotLength = 0;
+	const stepX = direction === 'horizontal' ? 1 : 0;
+	const stepY = direction === 'vertical' ? 1 : 0;
+	const perpCellMap = direction === 'horizontal' ? state.cellV : state.cellH;
 
 	for (let len = MIN_WORD_LENGTH; len <= line.length; len++) {
 		const minStart = Math.max(0, originOffset - len + 1);
@@ -414,16 +507,45 @@ function buildAxisSlots(
 			if (endIdx < line.length ? line[endIdx] !== ' ' : hasLetterAfterEnd) continue;
 
 			const fixedCells: FixedCell[] = [];
+			const intersectedRefs: EmbeddingRef[] = [];
+			let intersections = 0;
+			let crossWordCount = 0;
+
 			for (let j = 0; j < len; j++) {
-				const m = allowedMasks[startIdx + j];
+				const idx = startIdx + j;
+				const m = allowedMasks[idx];
 				if ((m & (m - 1)) === 0) {
 					fixedCells.push({ pos: j, charCode: 31 - Math.clz32(m) });
 				}
+
+				if (line[idx] !== ' ') {
+					intersections++;
+					const offset = idx - originOffset;
+					const neighborRef = perpCellMap.get(positionKey(x + offset * stepX, y + offset * stepY));
+					if (neighborRef && !intersectedRefs.includes(neighborRef)) {
+						intersectedRefs.push(neighborRef);
+					}
+				} else if (perpPrefixes[idx].length > 0 || perpSuffixes[idx].length > 0) {
+					crossWordCount++;
+				}
 			}
-			slots.push({ startIdx, fixedCells });
+
+			const staticBonus = intersections * INTERSECTION_BONUS + crossWordCount * CROSS_WORD_BONUS;
+			const maxLocalBonus = intersectedRefs.length > 0 ? LOCAL_SIMILARITY_WEIGHT : 0;
+
+			slots.push({
+				startIdx,
+				fixedCells,
+				intersections,
+				crossWordCount,
+				intersectedRefs,
+				staticBonus,
+				maxLocalBonus
+			});
 		}
 
 		if (slots.length > 0) {
+			slots.sort((a, b) => b.staticBonus + b.maxLocalBonus - (a.staticBonus + a.maxLocalBonus));
 			slotsByLength[len] = slots;
 			maxSlotLength = len;
 		}
@@ -442,7 +564,7 @@ function scanAxisConstraints(
 	y: number,
 	direction: Direction,
 	state: PuzzleState,
-	validTerms: Map<string, [string, string]>
+	validTerms: ValidTermsMap
 ): AxisConstraints {
 	const stepX = direction === 'horizontal' ? 1 : 0;
 	const stepY = direction === 'vertical' ? 1 : 0;
@@ -473,6 +595,8 @@ function scanAxisConstraints(
 	const originOffset = neg.chars.length;
 	const line = neg.chars.join('') + pos.chars.join('');
 	const allowedMasks = Int32Array.from(neg.masks.concat(pos.masks));
+	const perpPrefixes = neg.prefixes.concat(pos.prefixes);
+	const perpSuffixes = neg.suffixes.concat(pos.suffixes);
 	const hasLetterBeforeStart = state.cells.has(
 		positionKey(x - (originOffset + 1) * stepX, y - (originOffset + 1) * stepY)
 	);
@@ -480,11 +604,17 @@ function scanAxisConstraints(
 		positionKey(x + pos.chars.length * stepX, y + pos.chars.length * stepY)
 	);
 	const { slotsByLength, maxSlotLength } = buildAxisSlots(
+		x,
+		y,
+		direction,
 		line,
 		originOffset,
 		allowedMasks,
 		hasLetterBeforeStart,
-		hasLetterAfterEnd
+		hasLetterAfterEnd,
+		perpPrefixes,
+		perpSuffixes,
+		state
 	);
 
 	return {
@@ -495,8 +625,8 @@ function scanAxisConstraints(
 		hasLetterBeforeStart,
 		hasLetterAfterEnd,
 		hasPerpConstraints: neg.hasPerpConstraints || pos.hasPerpConstraints,
-		perpPrefixes: neg.prefixes.concat(pos.prefixes),
-		perpSuffixes: neg.suffixes.concat(pos.suffixes),
+		perpPrefixes,
+		perpSuffixes,
 		slotsByLength,
 		maxSlotLength
 	};
@@ -533,97 +663,171 @@ function matchesSlot(word: string, startIdx: number, constraints: AxisConstraint
 	return true;
 }
 
+function dotVectorsAt(
+	vecA: Float32Array,
+	offsetA: number,
+	vecB: Float32Array,
+	offsetB: number,
+	dims: number
+): number {
+	let dot = 0;
+	for (let i = 0; i < dims; i++) {
+		dot += vecA[offsetA + i] * vecB[offsetB + i];
+	}
+	return dot;
+}
+
+function computeLocalSimilarity(termRef: EmbeddingRef, intersectedRefs: EmbeddingRef[]): number {
+	if (intersectedRefs.length === 0) return 0;
+
+	const termVectors = termRef.embeddings.vectors;
+	const dims = termRef.embeddings.meta.dimensions;
+	const termOffset = termRef.index * dims;
+	const termNormalized = termRef.embeddings.meta.normalized;
+
+	let sum = 0;
+	for (let i = 0; i < intersectedRefs.length; i++) {
+		const neighborRef = intersectedRefs[i];
+		if (termNormalized && neighborRef.embeddings.meta.normalized) {
+			sum += dotVectorsAt(
+				termVectors,
+				termOffset,
+				neighborRef.embeddings.vectors,
+				neighborRef.index * dims,
+				dims
+			);
+		} else {
+			sum += cosineSimilarityVectors(
+				termRef.embeddings.getVector(termRef.index),
+				neighborRef.embeddings.getVector(neighborRef.index),
+				false
+			);
+		}
+	}
+
+	return (sum / intersectedRefs.length) * LOCAL_SIMILARITY_WEIGHT;
+}
+
 /* Scoring:
 - Primary dictionaries receive a bonus
 - Very slight bonus for longer words
 - Cosine similarity to the seed term bonus
+- Intersections, formed cross-words, and local similarity are added per slot
 */
-function buildSeedSearchState(
-	dictionaries: TaggedDictionary[],
-	seedRef: EmbeddingRef
-): SeedSearchState {
-	const seedVector = seedRef.embeddings.getVector(seedRef.index);
+function buildSeedSearchState(catalog: TermCatalog, seedRef: EmbeddingRef): SeedSearchState {
+	const totalTerms = catalog.termPairs.length;
+	const seedScores = new Float32Array(totalTerms);
+	const seedVec = seedRef.embeddings.vectors;
+	const dims = seedRef.embeddings.meta.dimensions;
+	const seedOffset = seedRef.index * dims;
 	const seedNormalized = seedRef.embeddings.meta.normalized;
-	const bestByWord = new Map<string, ScoredTerm>();
 
-	for (const { dict, isPrimary } of dictionaries) {
-		const baseBonus = isPrimary ? 10 : 0;
-		const bothNormalized = seedNormalized && dict.embeddings.meta.normalized;
-		const terms = dict.terms;
-		for (let i = 0; i < terms.length; i++) {
-			const termPair = terms[i];
-			const word = termPair[0];
-			if (word.length < MIN_WORD_LENGTH) continue;
+	const maxSlotLineLength = MAX_FILL_IN_LENGTH * 2 - 1;
+	const maxWordLength = Math.min(catalog.maxWordLength, maxSlotLineLength);
+	const rawBuckets: number[][] = Array.from({ length: maxWordLength + 1 }, () => []);
 
-			const letterMask = computeLetterMask(word);
-			if (letterMask === 0) continue;
+	for (let id = 0; id < totalTerms; id++) {
+		const ref = catalog.refs[id];
+		const sim =
+			seedNormalized && ref.embeddings.meta.normalized
+				? dotVectorsAt(seedVec, seedOffset, ref.embeddings.vectors, ref.index * dims, dims)
+				: cosineSimilarityVectors(
+						seedRef.embeddings.getVector(seedRef.index),
+						ref.embeddings.getVector(ref.index),
+						false
+					);
+		seedScores[id] = catalog.baseScores[id] + sim;
 
-			const score =
-				baseBonus +
-				word.length * 0.1 +
-				cosineSimilarityVectors(seedVector, dict.embeddings.getVector(i), bothNormalized);
-
-			const prev = bestByWord.get(word);
-			if (!prev || score > prev.score) {
-				bestByWord.set(word, { termPair, score, letterMask });
-			}
+		const len = catalog.termPairs[id][0].length;
+		if (len <= maxWordLength) {
+			rawBuckets[len].push(id);
 		}
 	}
 
-	const byLength: ScoredTerm[][] = [];
-	let maxWordLength = 0;
-	for (const scoredTerm of bestByWord.values()) {
-		const len = scoredTerm.termPair[0].length;
-		if (len > maxWordLength) maxWordLength = len;
-		let bucket = byLength[len];
-		if (!bucket) {
-			bucket = [];
-			byLength[len] = bucket;
-		}
-		bucket.push(scoredTerm);
-	}
+	const byLength: (Int32Array | undefined)[] = new Array<Int32Array | undefined>(maxWordLength + 1);
+	const posIndex: (Int32Array[][] | undefined)[] = new Array<Int32Array[][] | undefined>(
+		maxWordLength + 1
+	);
+	let maxPostingLen = 0;
 
-	const posIndex: number[][][][] = [];
 	for (let len = MIN_WORD_LENGTH; len <= maxWordLength; len++) {
-		const bucket = byLength[len];
-		if (!bucket) continue;
-		bucket.sort((a, b) => b.score - a.score);
+		const rawBucket = rawBuckets[len];
+		rawBuckets[len] = [];
+		if (rawBucket.length === 0) continue;
 
-		const byPos: number[][][] = Array.from({ length: len }, () =>
-			Array.from({ length: 26 }, () => [])
-		);
-		for (let i = 0; i < bucket.length; i++) {
-			const word = bucket[i].termPair[0];
+		rawBucket.sort((a, b) => seedScores[b] - seedScores[a]);
+		byLength[len] = Int32Array.from(rawBucket);
+
+		const counts = new Int32Array(len * 26);
+		for (let i = 0; i < rawBucket.length; i++) {
+			const word = catalog.termPairs[rawBucket[i]][0];
 			for (let pos = 0; pos < len; pos++) {
-				byPos[pos][word.charCodeAt(pos) - CHAR_CODE_A].push(i);
+				counts[pos * 26 + (word.charCodeAt(pos) - CHAR_CODE_A)]++;
 			}
 		}
+
+		const byPos: Int32Array[][] = Array.from({ length: len }, (_, pos) =>
+			Array.from({ length: 26 }, (__, c) => {
+				const count = counts[pos * 26 + c];
+				if (count > maxPostingLen) maxPostingLen = count;
+				return new Int32Array(count);
+			})
+		);
+
+		counts.fill(0);
+		for (let i = 0; i < rawBucket.length; i++) {
+			const word = catalog.termPairs[rawBucket[i]][0];
+			for (let pos = 0; pos < len; pos++) {
+				const c = word.charCodeAt(pos) - CHAR_CODE_A;
+				const cursorIdx = pos * 26 + c;
+				byPos[pos][c][counts[cursorIdx]++] = i;
+			}
+		}
+
 		posIndex[len] = byPos;
 	}
 
 	return {
 		byLength,
+		seedScores,
 		posIndex,
 		startIndices: new Array<number>(maxWordLength + 1).fill(0),
-		maxWordLength
+		maxWordLength,
+		maxPostingLen
 	};
 }
 
 function insertCandidate(candidates: Candidate[], candidate: Candidate): number {
+	const existingIdx = candidates.findIndex((c) => c.termId === candidate.termId);
+	if (existingIdx !== -1) {
+		if (candidates[existingIdx].score >= candidate.score) {
+			return candidates.length >= NUM_CANDIDATES
+				? candidates[candidates.length - 1].score
+				: -Infinity;
+		}
+		candidates.splice(existingIdx, 1);
+	} else if (
+		candidates.length >= NUM_CANDIDATES &&
+		candidate.score <= candidates[candidates.length - 1].score
+	) {
+		return candidates[candidates.length - 1].score;
+	}
+
 	let insertAt = candidates.length;
 	while (insertAt > 0 && candidates[insertAt - 1].score < candidate.score) {
 		insertAt--;
 	}
-	if (insertAt < NUM_CANDIDATES) {
-		candidates.splice(insertAt, 0, candidate);
-		if (candidates.length > NUM_CANDIDATES) {
-			candidates.pop();
-		}
+	candidates.splice(insertAt, 0, candidate);
+	if (candidates.length > NUM_CANDIDATES) {
+		candidates.pop();
 	}
 	return candidates.length >= NUM_CANDIDATES ? candidates[candidates.length - 1].score : -Infinity;
 }
 
-function pickShortestPostingList(fixedCells: FixedCell[], byPos: number[][][]): number[] | null {
+function pickShortestPostingList(
+	fixedCells: FixedCell[],
+	byPos: Int32Array[][]
+): Int32Array | null {
 	let shortest = byPos[fixedCells[0].pos][fixedCells[0].charCode];
 	for (let k = 1; k < fixedCells.length; k++) {
 		const list = byPos[fixedCells[k].pos][fixedCells[k].charCode];
@@ -635,12 +839,46 @@ function pickShortestPostingList(fixedCells: FixedCell[], byPos: number[][][]): 
 	return shortest;
 }
 
+function tryScoreAndInsertTerm(
+	candidates: Candidate[],
+	termId: number,
+	slot: AxisSlot,
+	direction: Direction,
+	constraints: AxisConstraints,
+	catalog: TermCatalog,
+	seedScore: number,
+	state: PuzzleState,
+	minAcceptedScore: number
+): number {
+	const termPair = catalog.termPairs[termId];
+	const word = termPair[0];
+	if (state.usedTerms.has(word)) return minAcceptedScore;
+	if (!matchesSlot(word, slot.startIdx, constraints)) return minAcceptedScore;
+
+	const ref = catalog.refs[termId];
+	const totalScore =
+		seedScore + slot.staticBonus + computeLocalSimilarity(ref, slot.intersectedRefs);
+	if (candidates.length >= NUM_CANDIDATES && totalScore <= minAcceptedScore) {
+		return minAcceptedScore;
+	}
+
+	return insertCandidate(candidates, {
+		score: totalScore,
+		termId,
+		termPair,
+		ref,
+		direction,
+		startOffset: slot.startIdx - constraints.originOffset
+	});
+}
+
 function searchAxisSlot(
 	candidates: Candidate[],
 	slot: AxisSlot,
 	len: number,
 	direction: Direction,
 	constraints: AxisConstraints,
+	catalog: TermCatalog,
 	searchState: SeedSearchState,
 	state: PuzzleState,
 	minAcceptedScore: number
@@ -648,51 +886,60 @@ function searchAxisSlot(
 	const bucket = searchState.byLength[len];
 	if (!bucket || bucket.length === 0) return minAcceptedScore;
 
+	const slotMaxBonus = slot.staticBonus + slot.maxLocalBonus;
+	const seedScores = searchState.seedScores;
+
 	if (slot.fixedCells.length > 0) {
-		const postingList = pickShortestPostingList(slot.fixedCells, searchState.posIndex[len]);
+		const byPos = searchState.posIndex[len];
+		if (!byPos) return minAcceptedScore;
+		const postingList = pickShortestPostingList(slot.fixedCells, byPos);
 		if (!postingList || postingList.length === 0) return minAcceptedScore;
 
 		for (let k = 0; k < postingList.length; k++) {
-			const scoredTerm = bucket[postingList[k]];
-			if (candidates.length >= NUM_CANDIDATES && scoredTerm.score <= minAcceptedScore) {
+			const termId = bucket[postingList[k]];
+			const seedScore = seedScores[termId];
+			if (candidates.length >= NUM_CANDIDATES && seedScore + slotMaxBonus <= minAcceptedScore) {
 				break;
 			}
-			const word = scoredTerm.termPair[0];
-			if (state.usedTerms.has(word)) continue;
-			if (!matchesSlot(word, slot.startIdx, constraints)) continue;
-
-			minAcceptedScore = insertCandidate(candidates, {
-				score: scoredTerm.score,
-				termPair: scoredTerm.termPair,
+			minAcceptedScore = tryScoreAndInsertTerm(
+				candidates,
+				termId,
+				slot,
 				direction,
-				startOffset: slot.startIdx - constraints.originOffset
-			});
+				constraints,
+				catalog,
+				seedScore,
+				state,
+				minAcceptedScore
+			);
 		}
 		return minAcceptedScore;
 	}
 
 	let start = searchState.startIndices[len];
-	while (start < bucket.length && state.usedTerms.has(bucket[start].termPair[0])) {
+	while (start < bucket.length && state.usedTerms.has(catalog.termPairs[bucket[start]][0])) {
 		start++;
 	}
 	searchState.startIndices[len] = start;
 
 	for (let i = start; i < bucket.length; i++) {
-		const scoredTerm = bucket[i];
-		if (candidates.length >= NUM_CANDIDATES && scoredTerm.score <= minAcceptedScore) {
+		const termId = bucket[i];
+		const seedScore = seedScores[termId];
+		if (candidates.length >= NUM_CANDIDATES && seedScore + slotMaxBonus <= minAcceptedScore) {
 			break;
 		}
-		if ((scoredTerm.letterMask & constraints.originMask) === 0) continue;
-		const word = scoredTerm.termPair[0];
-		if (state.usedTerms.has(word)) continue;
-		if (!matchesSlot(word, slot.startIdx, constraints)) continue;
-
-		minAcceptedScore = insertCandidate(candidates, {
-			score: scoredTerm.score,
-			termPair: scoredTerm.termPair,
+		if ((catalog.letterMasks[termId] & constraints.originMask) === 0) continue;
+		minAcceptedScore = tryScoreAndInsertTerm(
+			candidates,
+			termId,
+			slot,
 			direction,
-			startOffset: slot.startIdx - constraints.originOffset
-		});
+			constraints,
+			catalog,
+			seedScore,
+			state,
+			minAcceptedScore
+		);
 	}
 
 	return minAcceptedScore;
@@ -701,9 +948,10 @@ function searchAxisSlot(
 function findCandidatesAtPosition(
 	x: number,
 	y: number,
+	catalog: TermCatalog,
 	searchState: SeedSearchState,
 	state: PuzzleState,
-	validTerms: Map<string, [string, string]>
+	validTerms: ValidTermsMap
 ): Candidate[] {
 	const hConstraints = scanAxisConstraints(x, y, 'horizontal', state, validTerms);
 	const vConstraints = scanAxisConstraints(x, y, 'vertical', state, validTerms);
@@ -731,6 +979,7 @@ function findCandidatesAtPosition(
 					len,
 					'horizontal',
 					hConstraints,
+					catalog,
 					searchState,
 					state,
 					minAcceptedScore
@@ -747,6 +996,7 @@ function findCandidatesAtPosition(
 					len,
 					'vertical',
 					vConstraints,
+					catalog,
 					searchState,
 					state,
 					minAcceptedScore
@@ -763,15 +1013,140 @@ function placeCandidate(candidate: Candidate, x: number, y: number): PuzzleEntry
 	const newY = candidate.direction === 'vertical' ? y + candidate.startOffset : y;
 	return {
 		termPair: candidate.termPair,
+		ref: candidate.ref,
 		position: [newX, newY],
 		direction: candidate.direction
 	};
 }
 
+function countOpenSteps(
+	state: PuzzleState,
+	x: number,
+	y: number,
+	stepX: number,
+	stepY: number
+): number {
+	let open = 0;
+	for (let d = 1; d < MAX_FILL_IN_LENGTH; d++) {
+		if (isPositionBlocked(state, x + d * stepX, y + d * stepY)) break;
+		open++;
+	}
+	return open;
+}
+
+function evaluateCrossingFreedom(
+	candidate: Candidate,
+	x: number,
+	y: number,
+	state: PuzzleState,
+	searchState: SeedSearchState,
+	validTerms: ValidTermsMap
+): number {
+	const entry = placeCandidate(candidate, x, y);
+	const [startX, startY] = entry.position;
+	const word = entry.termPair[0];
+	const stepX = entry.direction === 'horizontal' ? 1 : 0;
+	const stepY = entry.direction === 'vertical' ? 1 : 0;
+	const perpX = stepY;
+	const perpY = stepX;
+
+	const logMaxPosting = Math.log1p(Math.max(1, searchState.maxPostingLen));
+	let freedomSum = 0;
+	let newCellCount = 0;
+	let deadNeighbors = 0;
+
+	for (let j = 0; j < word.length; j++) {
+		const cx = startX + j * stepX;
+		const cy = startY + j * stepY;
+		if (state.cells.has(positionKey(cx, cy))) continue;
+
+		newCellCount++;
+		const charCode = word.charCodeAt(j) - CHAR_CODE_A;
+		const negOpen = countOpenSteps(state, cx, cy, -perpX, -perpY);
+		const posOpen = countOpenSteps(state, cx, cy, perpX, perpY);
+		const span = negOpen + 1 + posOpen;
+
+		if (span < MIN_WORD_LENGTH) {
+			freedomSum -= UNCROSSABLE_CELL_PENALTY;
+		} else {
+			let sampleLen = Math.min(span, 7, searchState.maxWordLength);
+			while (sampleLen >= MIN_WORD_LENGTH && !searchState.posIndex[sampleLen]) {
+				sampleLen--;
+			}
+			if (sampleLen >= MIN_WORD_LENGTH) {
+				const byPos = searchState.posIndex[sampleLen];
+				const pos = Math.min(negOpen, sampleLen - 1);
+				const count = byPos?.[pos]?.[charCode]?.length ?? 0;
+				freedomSum += Math.log1p(count) / logMaxPosting;
+			}
+		}
+
+		for (const sign of [-1, 1] as const) {
+			const nx = cx + sign * perpX;
+			const ny = cy + sign * perpY;
+			const nKey = positionKey(nx, ny);
+			if (state.blocked.has(nKey) || state.cells.has(nKey)) continue;
+
+			const beyond = scanPerpSegment(state, nx, ny, sign * perpX, sign * perpY, sign < 0);
+			if (beyond.length === 0) continue;
+
+			const near =
+				sign > 0
+					? scanPerpSegment(state, cx, cy, -perpX, -perpY, true) + word[j]
+					: word[j] + scanPerpSegment(state, cx, cy, perpX, perpY, false);
+			const prefix = sign > 0 ? near : beyond;
+			const suffix = sign > 0 ? beyond : near;
+			if (computeCellAllowedMask(prefix, suffix, state, validTerms) === 0) {
+				deadNeighbors++;
+			}
+		}
+	}
+
+	let reusedBlocks = 0;
+	if (state.blocked.has(positionKey(startX - stepX, startY - stepY))) reusedBlocks++;
+	if (state.blocked.has(positionKey(startX + word.length * stepX, startY + word.length * stepY))) {
+		reusedBlocks++;
+	}
+
+	return (
+		(newCellCount > 0 ? (freedomSum / newCellCount) * CROSSING_FREEDOM_WEIGHT : 0) +
+		reusedBlocks * REUSED_BLOCK_BONUS -
+		deadNeighbors * DEAD_NEIGHBOR_PENALTY
+	);
+}
+
+function chooseBestCandidate(
+	candidates: Candidate[],
+	x: number,
+	y: number,
+	state: PuzzleState,
+	searchState: SeedSearchState,
+	validTerms: ValidTermsMap
+): Candidate {
+	if (candidates.length === 1) return candidates[0];
+
+	let bestCandidate = candidates[0];
+	let bestScore =
+		bestCandidate.score +
+		evaluateCrossingFreedom(bestCandidate, x, y, state, searchState, validTerms);
+
+	for (let i = 1; i < candidates.length; i++) {
+		const candidate = candidates[i];
+		const total =
+			candidate.score + evaluateCrossingFreedom(candidate, x, y, state, searchState, validTerms);
+		if (total > bestScore) {
+			bestScore = total;
+			bestCandidate = candidate;
+		}
+	}
+
+	return bestCandidate;
+}
+
 function collectFormedCrossWords(
 	entry: PuzzleEntry,
 	state: PuzzleState,
-	validTerms: Map<string, [string, string]>
+	validTerms: ValidTermsMap
 ): PuzzleEntry[] {
 	const [x, y] = entry.position;
 	const word = entry.termPair[0];
@@ -792,11 +1167,12 @@ function collectFormedCrossWords(
 		if (prefix.length === 0 && suffix.length === 0) continue;
 
 		const crossWord = prefix + word[i] + suffix;
-		const termPair = validTerms.get(crossWord);
-		if (!termPair) continue;
+		const termInfo = validTerms.get(crossWord);
+		if (!termInfo) continue;
 
 		crossEntries.push({
-			termPair,
+			termPair: termInfo.termPair,
+			ref: termInfo.ref,
 			position: [cx - prefix.length * perpX, cy - prefix.length * perpY],
 			direction: perpDirection
 		});
@@ -808,14 +1184,15 @@ function collectFormedCrossWords(
 function fillPosition(
 	x: number,
 	y: number,
+	catalog: TermCatalog,
 	searchState: SeedSearchState,
 	state: PuzzleState,
-	validTerms: Map<string, [string, string]>
+	validTerms: ValidTermsMap
 ): void {
-	const candidates = findCandidatesAtPosition(x, y, searchState, state, validTerms);
-	// Later, we will determine subcandidates. But for now, just pick the best candidate and place it
+	const candidates = findCandidatesAtPosition(x, y, catalog, searchState, state, validTerms);
 	if (candidates.length > 0) {
-		const mainEntry = placeCandidate(candidates[0], x, y);
+		const bestCandidate = chooseBestCandidate(candidates, x, y, state, searchState, validTerms);
+		const mainEntry = placeCandidate(bestCandidate, x, y);
 		const crossEntries = collectFormedCrossWords(mainEntry, state, validTerms);
 		addEntryToPuzzle(state, mainEntry);
 		for (const crossEntry of crossEntries) {
@@ -829,9 +1206,10 @@ function fillPosition(
 function fillNearestOpenSpaces(
 	origin: Position,
 	startRadius: number,
+	catalog: TermCatalog,
 	searchState: SeedSearchState,
 	state: PuzzleState,
-	validTerms: Map<string, [string, string]>
+	validTerms: ValidTermsMap
 ): number {
 	let dr = startRadius;
 	let found = false;
@@ -840,7 +1218,7 @@ function fillNearestOpenSpaces(
 		forEachManhattanRing(origin, dr, (x, y) => {
 			if (!isPositionAvailable(state, x, y)) return;
 			found = true;
-			fillPosition(x, y, searchState, state, validTerms);
+			fillPosition(x, y, catalog, searchState, state, validTerms);
 		});
 	}
 	return dr;
@@ -848,13 +1226,16 @@ function fillNearestOpenSpaces(
 
 function runFillInRounds(
 	seedTerms: PuzzleTerm[],
-	dictionaries: TaggedDictionary[],
+	catalog: TermCatalog,
 	state: PuzzleState,
-	validTerms: Map<string, [string, string]>,
+	validTerms: ValidTermsMap,
 	rounds: number
 ): void {
+	console.log(
+		`Indexing ${catalog.termPairs.length.toLocaleString()} unique terms for ${seedTerms.length} seeds...`
+	);
 	const searchStates: SeedSearchState[] = seedTerms.map((seed) =>
-		buildSeedSearchState(dictionaries, seed.ref)
+		buildSeedSearchState(catalog, seed.ref)
 	);
 	const lastRadii = seedTerms.map(() => 0);
 
@@ -871,6 +1252,7 @@ function runFillInRounds(
 			lastRadii[index] = fillNearestOpenSpaces(
 				state.entries[index].position,
 				lastRadii[index],
+				catalog,
 				searchStates[index],
 				state,
 				validTerms
@@ -1052,8 +1434,9 @@ const taggedDictionaries: TaggedDictionary[] = [
 ];
 
 const validTerms = buildValidTermsMap(taggedDictionaries);
+const catalog = buildTermCatalog(taggedDictionaries);
 const seedTerms = selectSeedTerms(primaryDictionaries, N);
 const state = placeSeedTermsInCircle(seedTerms, R);
 
-runFillInRounds(seedTerms, taggedDictionaries, state, validTerms, FILL_IN_ROUNDS);
+runFillInRounds(seedTerms, catalog, state, validTerms, FILL_IN_ROUNDS);
 await writePuzzleChunks(state.entries, chunkSize, halfChunkSize, OUTPUT_DIR);
