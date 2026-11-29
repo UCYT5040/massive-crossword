@@ -1,56 +1,44 @@
-# sv
+# Massive Crossword
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
+This is a crossword generator that can create a massive crossword puzzle.
 
-## Creating a project
+Terms are vector embedded so that similar terms are placed near each other in the crossword.
 
-If you're seeing this, you've probably already done this step. Congrats!
+## Current Limitations
 
-```sh
-# create a new project
-npx sv create my-app
-```
+1. Generation is slow.
+2. Clues from `dictionary2` are very low quality: I will work to generate better clues in the future.
+3. Crosswords are not playable: you can only view the solved crossword to see the layout.
+4. Generation can cause weird patterns (based on how the algorithm works).
 
-To recreate this project with the same configuration:
+This project is a work in progress.
 
-```sh
-# recreate this project
-npx sv@1.7.1 create --template minimal --types ts --add prettier eslint enhanced-img ai-tools="ide:other+agentsMd:yes" --install npm ./
-```
+I do also plan implementing multiplayer/co-op solving in the future (because the puzzle is far too large for a single person to solve, LOL).
 
-## Adding features
+## Generation
 
-Add features to your project with `sv add`:
+First, dictionaries are processed:
 
-```sh
-npx sv add
-```
+- `dictionary1`, the primary dictionary, is already ready to use.
+- `dictionary2` is processed through `npm run process-dictionaries`.
 
-For example, to add Tailwind CSS:
+You then need to vector embed the dictionaries using `npm run embed-dictionaries`.
 
-```sh
-npx sv add tailwindcss
-```
+Embedding is slow. I recommend using a GPU. I personally used Google Colab: a `sync-drive` script is provided for easy syncing of the dictionaries to Google Drive.
 
-## Developing
+After embedding, you can generate a crossword using `npm run generate-crossword`. This will create a crossword in the `crosswords` directory. Again, this is slow, although this step runs on the CPU. I found this only takes ~5GB of RAM and took ~15 minutes to generate a 1111 step crossword on Colab's CPU runtime.
 
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
+## Serving
 
-```sh
-npm run dev
+Once generation is complete, this is just a SvelteKit app. You can run it with `npm run dev`. The crossword is served at `http://localhost:5173/`.
 
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
-```
+## AI Disclaimer
 
-## Building
+I made use of quite a bit of AI to create this project:
 
-To create a production version of your app:
+- I usually have inline completions enabled
+- The original crossword generation algorithm was written by me
+- Later iterations (primarily performance improvements) were written by an LLM
+- The rest of the application was partially written by myself and partially written by an LLM (e.g., I wrote the base Crossword component, but had an LLM implement a few updates to it)
 
-```sh
-npm run build
-```
-
-You can preview the production build with `npm run preview`.
-
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
+In the end, I would not consider this to be a "slop" project: in fact, I think the generation shortcomings are more due to my poor algorithm design than LLM use.
