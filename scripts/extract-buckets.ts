@@ -4,6 +4,7 @@ import path from 'node:path';
 import { parse } from 'csv-parse';
 import { chunkIndexForCoord, getChunkKey } from '../src/lib/chunk.ts';
 import type { Header } from '../src/lib/header.ts';
+import { isLfsPointer } from './lib/lfs.ts';
 
 const DIMS = 384;
 const PROJ = 32;
@@ -71,6 +72,12 @@ export async function extractBuckets(
 	if (!metas) {
 		log('Skipping topic buckets: dictionary embeddings are not available.');
 		return;
+	}
+	for (const name of [...PRIMARY, ...SECONDARY]) {
+		if (await isLfsPointer(path.join(root, 'dictionaries', `${name}.embeddings.bin`))) {
+			log('Skipping topic buckets: dictionary embeddings are not available.');
+			return;
+		}
 	}
 
 	log('Building topic buckets from dictionary embeddings…');

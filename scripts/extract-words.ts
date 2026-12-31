@@ -5,6 +5,7 @@ import { parse } from 'csv-parse';
 import { chunkIndexForCoord, getChunkKey } from '../src/lib/chunk.ts';
 import type { Header } from '../src/lib/header.ts';
 import { extractBuckets } from './extract-buckets.ts';
+import { isLfsPointer } from './lib/lfs.ts';
 
 const MIN_WORD_LENGTH = 3;
 const CLUE_LIMIT = 400;
@@ -27,6 +28,15 @@ function cleanClue(raw: string): string {
 	const first = raw.split('|')[0]?.trim().replace(/\s+/g, ' ') ?? '';
 	if (!first) return 'No clue.';
 	return first.length > CLUE_LIMIT ? `${first.slice(0, CLUE_LIMIT - 1)}…` : first;
+}
+
+async function hasClueFiles(wordsDir: string): Promise<boolean> {
+	try {
+		const names = await readdir(wordsDir);
+		return names.some((name) => name.startsWith('clues_') && name.endsWith('.json'));
+	} catch {
+		return false;
+	}
 }
 
 async function newestMtime(paths: string[]): Promise<number> {
@@ -186,10 +196,20 @@ export async function extractWords(root = path.resolve(import.meta.dirname, '..'
 	const { runs, chunkSize } = collected;
 
 	const needed = new Set(runs.map((run) => run.answer));
-	const clues = await loadClues(root, needed);
+	let dictionariesReady = true;
+	for (const relativePath of DICTIONARIES) {
+		if (await isLfsPointer(path.join(root, relativePath))) {
+			console.warn(`${relativePath} is a Git LFS pointer. Keeping the checked-in clue files.`);
+			dictionariesReady = false;
+			break;
+		}
+	}
+	const clues = dictionariesReady ? await loadClues(root, needed) : new Map<string, string>();
 	let missing = 0;
-	for (const answer of needed) {
-		if (!clues.has(answer)) missing++;
+	if (dictionariesReady) {
+		for (const answer of needed) {
+			if (!clues.has(answer)) missing++;
+		}
 	}
 
 	interface Start {
@@ -244,25 +264,52 @@ export async function extractWords(root = path.resolve(import.meta.dirname, '..'
 		if (bucket) bucket.push(row);
 		else geometry.set(key, [row]);
 
+		if (!dictionariesReady) return;
 		const clueBucket = clueFiles.get(key) ?? {};
 		clueBucket[`${word.number}${code}`] = clues.get(word.answer) ?? 'No clue.';
 		clueFiles.set(key, clueBucket);
 	});
 
-	await rm(wordsDir, { recursive: true, force: true });
 	await mkdir(wordsDir, { recursive: true });
+	if (dictionariesReady) {
+		const existing = await readdir(wordsDir);
+		await Promise.all(
+			existing
+				.filter((name) => name.startsWith('clues_') && name.endsWith('.json'))
+				.map((name) => rm(path.join(wordsDir, name)))
+		);
+	} else if (!(await hasClueFiles(wordsDir))) {
+		throw new Error(
+			'Dictionary files are Git LFS pointers, and no clue files are checked out. Enable Git LFS or commit static/words/clues_*.json.'
+		);
+	}
+	const existingGeometry = await readdir(wordsDir);
+	await Promise.all(
+		existingGeometry
+			.filter((name) => name.startsWith('chunk_') && name.endsWith('.json'))
+			.map((name) => rm(path.join(wordsDir, name)))
+	);
 
 	await Promise.all([
 		...[...geometry.entries()].map(([key, rows]) =>
 			writeFile(path.join(wordsDir, `chunk_${key}.json`), JSON.stringify(rows))
 		),
-		...[...clueFiles.entries()].map(([key, file]) =>
-			writeFile(path.join(wordsDir, `clues_${key}.json`), JSON.stringify(file))
-		)
+		...(dictionariesReady
+			? [...clueFiles.entries()].map(([key, file]) =>
+					writeFile(path.join(wordsDir, `clues_${key}.json`), JSON.stringify(file))
+				)
+			: [])
 	]);
-	await writeFile(stampPath, `${ordered.length} words, ${missing} missing clues\n`);
+	await writeFile(
+		stampPath,
+		dictionariesReady
+			? `${ordered.length} words, ${missing} missing clues\n`
+			: `${ordered.length} words, clues kept\n`
+	);
 	console.log(
-		`Word index: ${ordered.length} words in ${geometry.size} chunks (${missing} without a dictionary clue).`
+		dictionariesReady
+			? `Word index: ${ordered.length} words in ${geometry.size} chunks (${missing} without a dictionary clue).`
+			: `Word index: ${ordered.length} words in ${geometry.size} chunks (kept the checked-in clues).`
 	);
 	await extractBuckets(root);
 }

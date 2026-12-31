@@ -23,9 +23,11 @@ Thumbs.db
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 
-# Derived from static/chunks (rebuilt by dev, build, and generate)
+# Derived from static/chunks (rebuilt by dev, build, and generate).
+# Clue files are checked in so a build without Git LFS still has clues.
 static/previews/
-static/words/
+static/words/*
+!static/words/clues_*.json
 
 # Raw dictionary dumps
 raw_dictionaries/*.jsonl

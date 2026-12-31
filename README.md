@@ -33,7 +33,7 @@ Once generation is complete, this is just a SvelteKit app. You can run it with `
 
 Zoomed-out previews are the first two lines of each chunk (the header and a run-length-encoded grid). `npm run dev`, `npm run build`, and `npm run generate` copy those lines into `static/previews`. The browser requests each preview as its own static file. That works on serverless hosts, which serve `static/` from a CDN and do not put those files on the function filesystem.
 
-The same commands build `static/words`. Each chunk file lists the words that start there (number, position, length, and the previous and next word). Clues are resolved from the dictionaries at that time and stored beside the geometry. While you play, the browser fetches the clue file for the chunk you are on. The dictionary itself is not sent to the browser or to the serverless function.
+The same commands build `static/words`. Each chunk file lists the words that start there (number, position, length, and the previous and next word). Clues are resolved from the dictionaries at that time and stored beside the geometry. Those clue files are checked in. A build whose dictionary checkout is still a Git LFS pointer keeps those files. While you play, the browser fetches the clue file for the chunk you are on. The dictionary itself is not sent to the browser or to the serverless function.
 
 ## AI Disclaimer
 
