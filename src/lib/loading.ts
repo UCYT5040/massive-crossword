@@ -6,9 +6,17 @@ import {
 	type ChunkFull,
 	type ChunkPreview
 } from '#lib/chunk.ts';
+import {
+	getCluePath,
+	getWordPath,
+	parseClueFile,
+	parseWordFile,
+	type WordEntry
+} from '#lib/words.ts';
 import type { Header } from './header';
 
 const FULL_CHUNK_PADDING = 1; // Number of chunks to load around the camera view for preview data
+const PREVIEW_CHUNK_PADDING = 2; // Number of chunks to load around the camera view for preview data
 
 /**
  * Gets the preview data for a given camera position and size.
@@ -46,14 +54,14 @@ export async function getFullChunks(
 
 					const chunk = await response.text();
 
-					const [header, preview, ...rows] = chunk.split('\n');
+					const [header, , ...rows] = chunk.split('\n');
 
 					const headerData = JSON.parse(header) as Header;
 
 					return {
 						header: headerData,
 						rows,
-                        key: getChunkKey(x, y),
+						key: getChunkKey(x, y)
 					};
 				})
 			);
@@ -63,8 +71,6 @@ export async function getFullChunks(
 	const chunks = (await Promise.all(chunkPromises)).filter((chunk): chunk is ChunkFull => !!chunk);
 	return chunks;
 }
-
-const PREVIEW_CHUNK_PADDING = 2; // Number of chunks to load around the camera view for preview data
 
 /**
  * Loads zoomed-out preview data for the camera.
@@ -110,4 +116,62 @@ export async function getPreviews(
 		(preview): preview is ChunkPreview => !!preview
 	);
 	return previews;
+}
+
+const WORD_CHUNK_PADDING = 1;
+
+export interface WordChunk {
+	key: string;
+	words: WordEntry[];
+}
+
+/**
+ * Loads word geometry for the chunks around the camera.
+ * A 404 is an empty chunk, so the caller can remember not to ask again.
+ */
+export async function getWordChunks(
+	fetch: typeof window.fetch,
+	cameraX: number,
+	cameraY: number,
+	cameraWidth: number,
+	cameraHeight: number,
+	alreadyHaveChunks: string[] = []
+): Promise<WordChunk[]> {
+	const startX = Math.floor(cameraX) - WORD_CHUNK_PADDING;
+	const endX = Math.ceil(cameraX + cameraWidth) + WORD_CHUNK_PADDING;
+	const startY = Math.floor(cameraY) - WORD_CHUNK_PADDING;
+	const endY = Math.ceil(cameraY + cameraHeight) + WORD_CHUNK_PADDING;
+
+	const wordPromises: Promise<WordChunk | null>[] = [];
+
+	for (let x = startX; x <= endX; x++) {
+		for (let y = startY; y <= endY; y++) {
+			const key = getChunkKey(x, y);
+			if (alreadyHaveChunks.includes(key)) continue;
+			wordPromises.push(
+				fetch(getWordPath(x, y)).then(async (response) => {
+					if (response.status === 404) return { key, words: [] };
+					if (!response.ok) return null;
+					try {
+						return { key, words: parseWordFile(await response.text()) };
+					} catch {
+						return { key, words: [] };
+					}
+				})
+			);
+		}
+	}
+
+	const words = (await Promise.all(wordPromises)).filter((chunk): chunk is WordChunk => !!chunk);
+	return words;
+}
+
+export async function getClues(
+	fetch: typeof window.fetch,
+	chunkX: number,
+	chunkY: number
+): Promise<Record<string, string>> {
+	const response = await fetch(getCluePath(chunkX, chunkY));
+	if (!response.ok) return {};
+	return parseClueFile(await response.text());
 }

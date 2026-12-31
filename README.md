@@ -7,9 +7,8 @@ Terms are vector embedded so that similar terms are placed near each other in th
 ## Current Limitations
 
 1. Generation is slow.
-2. Clues from `dictionary2` are very low quality: I will work to generate better clues in the future.
-3. Crosswords are not playable: you can only view the solved crossword to see the layout.
-4. Generation can cause weird patterns (based on how the algorithm works).
+2. Clues from `dictionary2` are very low quality: I will work to generate better clues in the future. The player sees the first listed definition.
+3. Generation can cause weird patterns (based on how the algorithm works).
 
 This project is a work in progress.
 
@@ -33,6 +32,8 @@ After embedding, you can generate a crossword using `npm run generate-crossword`
 Once generation is complete, this is just a SvelteKit app. You can run it with `npm run dev`. The crossword is served at `http://localhost:5173/`.
 
 Zoomed-out previews are the first two lines of each chunk (the header and a run-length-encoded grid). `npm run dev`, `npm run build`, and `npm run generate` copy those lines into `static/previews`. The browser requests each preview as its own static file. That works on serverless hosts, which serve `static/` from a CDN and do not put those files on the function filesystem.
+
+The same commands build `static/words`. Each chunk file lists the words that start there (number, position, length, and the previous and next word). Clues are resolved from the dictionaries at that time and stored beside the geometry. While you play, the browser fetches the clue file for the chunk you are on. The dictionary itself is not sent to the browser or to the serverless function.
 
 ## AI Disclaimer
 

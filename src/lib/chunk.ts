@@ -10,6 +10,11 @@ export interface Chunk {
 export type ChunkPreview = Omit<Chunk, 'rows'>;
 export type ChunkFull = Omit<Chunk, 'preview'>;
 
+export function chunkIndexForCoord(coord: number, chunkSize: number): number {
+	const half = Math.floor(chunkSize / 2);
+	return Math.floor((coord + half) / chunkSize);
+}
+
 export function getChunkKey(chunkX: number, chunkY: number): string {
 	const chunkXStr = chunkX.toString().replace('-', 'm');
 	const chunkYStr = chunkY.toString().replace('-', 'm');

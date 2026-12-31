@@ -1,8 +1,21 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import type { ChunkPreview, ChunkFull } from '#lib/chunk.ts';
-	import { getPreviews, getFullChunks } from '#lib/loading.ts';
+	import {
+		chunkIndexForCoord,
+		getChunkKey,
+		type ChunkFull,
+		type ChunkPreview
+	} from '#lib/chunk.ts';
+	import { getClues, getFullChunks, getPreviews, getWordChunks } from '#lib/loading.ts';
+	import {
+		cellKey,
+		clueKey,
+		standardStep,
+		WordIndex,
+		type Direction,
+		type WordEntry
+	} from '#lib/words.ts';
 
 	let { chunks = [], previews = [] }: { chunks?: ChunkFull[]; previews?: ChunkPreview[] } =
 		$props();
@@ -10,10 +23,254 @@
 	let canvas: HTMLCanvasElement;
 	let ctx: CanvasRenderingContext2D | null = null;
 
-	let fontAtlasCanvas: HTMLCanvasElement;
-
 	let width = $state(0);
 	let height = $state(0);
+
+	const index = new WordIndex();
+	const clueCache: Record<string, Record<string, string>> = {};
+
+	let cursor = $state<{ x: number; y: number; direction: Direction } | null>(null);
+	let guesses = $state<Record<string, string>>({});
+	let wordVersion = $state(0);
+	let clueTitle = $state('');
+	let clueText = $state('Loading word…');
+
+	let zoom = 1;
+	let position = { x: 0, y: 0 };
+	let isDragging = false;
+	let dragMoved = false;
+	let mousePos = { x: 0, y: 0 };
+	let lastChunkX = 0;
+	let lastChunkY = 0;
+	let knownChunkSize = 0;
+	let areaQueue: Promise<void> = Promise.resolve();
+
+	const MIN_ZOOM = 0.05;
+	const MAX_ZOOM = 10;
+	const BASE_CELL_SIZE = 20;
+	const MIN_CELL_SIZE = 5;
+
+	let drawRequested = false;
+	const previewCache = new WeakMap<ChunkPreview, HTMLCanvasElement[]>();
+
+	function chunkSize(): number {
+		return chunks[0]?.header.chunkSize || knownChunkSize;
+	}
+
+	function blockChar(): string {
+		return chunks[0]?.header.blockChar ?? '#';
+	}
+
+	function activeWord(): WordEntry | undefined {
+		if (!cursor || wordVersion < 0) return undefined;
+		return index.wordAt(cursor.x, cursor.y, cursor.direction);
+	}
+
+	function cellAt(x: number, y: number): string | null {
+		for (const chunk of chunks) {
+			const localX = x - chunk.header.topLeft[0];
+			const localY = y - chunk.header.topLeft[1];
+			if (
+				localY < 0 ||
+				localX < 0 ||
+				localY >= chunk.rows.length ||
+				localX >= chunk.rows[localY].length
+			) {
+				continue;
+			}
+			return chunk.rows[localY][localX];
+		}
+		return null;
+	}
+
+	function isOpenCell(x: number, y: number): boolean {
+		const char = cellAt(x, y);
+		if (char !== null) return char !== blockChar() && char !== ' ';
+		return index.wordsAt(x, y) !== undefined;
+	}
+
+	function areaReady(chunkX: number, chunkY: number): boolean {
+		for (let x = chunkX - 1; x <= chunkX + 1; x++) {
+			for (let y = chunkY - 1; y <= chunkY + 1; y++) {
+				if (!index.hasChunk(getChunkKey(x, y))) return false;
+			}
+		}
+		return true;
+	}
+
+	function loadArea(
+		cameraX: number,
+		cameraY: number,
+		cameraWidth: number,
+		cameraHeight: number
+	): Promise<void> {
+		areaQueue = areaQueue.then(() => loadAreaNow(cameraX, cameraY, cameraWidth, cameraHeight));
+		return areaQueue;
+	}
+
+	async function loadAreaNow(
+		cameraX: number,
+		cameraY: number,
+		cameraWidth: number,
+		cameraHeight: number
+	): Promise<void> {
+		const [newChunks, newPreviews, newWords] = await Promise.all([
+			getFullChunks(
+				fetch,
+				cameraX,
+				cameraY,
+				cameraWidth,
+				cameraHeight,
+				chunks.map((chunk) => chunk.key)
+			),
+			getPreviews(
+				fetch,
+				cameraX,
+				cameraY,
+				cameraWidth,
+				cameraHeight,
+				previews.map((preview) => preview.key)
+			),
+			getWordChunks(fetch, cameraX, cameraY, cameraWidth, cameraHeight, index.loadedKeys())
+		]);
+
+		if (newChunks.length > 0) chunks = [...chunks, ...newChunks];
+		if (newPreviews.length > 0) previews = [...previews, ...newPreviews];
+		if (newWords.length > 0) {
+			for (const file of newWords) index.add(file.key, file.words);
+			wordVersion += 1;
+		}
+		if (!cursor) {
+			const nearest = index.nearest(0, 0);
+			if (nearest) {
+				cursor = { x: nearest.x, y: nearest.y, direction: nearest.direction };
+				ensureVisible(nearest.x, nearest.y);
+			}
+		}
+		requestDraw();
+	}
+
+	function ensureVisible(x: number, y: number) {
+		const size = chunkSize();
+		const cellSize = BASE_CELL_SIZE * zoom;
+		if (width > 0 && height > 0 && cellSize > 0) {
+			const screenX = x * cellSize + position.x;
+			const screenY = y * cellSize + position.y;
+			if (
+				screenX < cellSize ||
+				screenY < cellSize ||
+				screenX > width - cellSize * 2 ||
+				screenY > height - cellSize * 2
+			) {
+				position = {
+					x: width / 2 - (x + 0.5) * cellSize,
+					y: height / 2 - (y + 0.5) * cellSize
+				};
+			}
+		}
+		if (!size) return;
+		const chunkX = chunkIndexForCoord(x, size);
+		const chunkY = chunkIndexForCoord(y, size);
+		if (!areaReady(chunkX, chunkY)) void loadArea(chunkX, chunkY, 1, 1);
+		requestDraw();
+	}
+
+	function selectCell(x: number, y: number) {
+		if (!isOpenCell(x, y)) return;
+		const slot = index.wordsAt(x, y);
+		let direction: Direction = cursor?.direction ?? 'across';
+		if (cursor && cursor.x === x && cursor.y === y) {
+			direction = direction === 'across' ? 'down' : 'across';
+		}
+		if (slot) {
+			if (direction === 'across' && !slot.across) direction = 'down';
+			if (direction === 'down' && !slot.down) direction = 'across';
+		}
+		cursor = { x, y, direction };
+		ensureVisible(x, y);
+	}
+
+	function moveCursor(stepX: number, stepY: number) {
+		if (!cursor) return;
+		const x = cursor.x + stepX;
+		const y = cursor.y + stepY;
+		if (!isOpenCell(x, y)) return;
+		cursor = { x, y, direction: stepX !== 0 ? 'across' : 'down' };
+		ensureVisible(x, y);
+	}
+
+	function stepWord(delta: -1 | 1) {
+		const word = activeWord();
+		if (!word) return;
+		const next = standardStep(word, delta);
+		cursor = { x: next.x, y: next.y, direction: next.direction };
+		ensureVisible(next.x, next.y);
+	}
+
+	function typeLetter(letter: string) {
+		const word = activeWord();
+		if (!cursor || !word) return;
+		const offset = cursor.direction === 'across' ? cursor.x - word.x : cursor.y - word.y;
+		guesses = { ...guesses, [cellKey(cursor.x, cursor.y)]: letter };
+		if (offset + 1 >= word.length) return;
+		cursor =
+			cursor.direction === 'across'
+				? { x: cursor.x + 1, y: cursor.y, direction: cursor.direction }
+				: { x: cursor.x, y: cursor.y + 1, direction: cursor.direction };
+		ensureVisible(cursor.x, cursor.y);
+	}
+
+	function erase() {
+		if (!cursor) return;
+		const key = cellKey(cursor.x, cursor.y);
+		if (guesses[key]) {
+			const next = { ...guesses };
+			delete next[key];
+			guesses = next;
+			requestDraw();
+			return;
+		}
+		const word = activeWord();
+		if (!word) return;
+		const offset = cursor.direction === 'across' ? cursor.x - word.x : cursor.y - word.y;
+		if (offset <= 0) return;
+		const x = cursor.direction === 'across' ? cursor.x - 1 : cursor.x;
+		const y = cursor.direction === 'down' ? cursor.y - 1 : cursor.y;
+		const next = { ...guesses };
+		delete next[cellKey(x, y)];
+		guesses = next;
+		cursor = { x, y, direction: cursor.direction };
+		ensureVisible(x, y);
+	}
+
+	function handleKey(event: KeyboardEvent) {
+		if (event.metaKey || event.ctrlKey || event.altKey) return;
+		if (event.key === 'ArrowLeft') {
+			event.preventDefault();
+			moveCursor(-1, 0);
+		} else if (event.key === 'ArrowRight') {
+			event.preventDefault();
+			moveCursor(1, 0);
+		} else if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			moveCursor(0, -1);
+		} else if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			moveCursor(0, 1);
+		} else if (event.key === 'PageDown') {
+			event.preventDefault();
+			stepWord(1);
+		} else if (event.key === 'PageUp') {
+			event.preventDefault();
+			stepWord(-1);
+		} else if (event.key === 'Backspace') {
+			event.preventDefault();
+			erase();
+		} else if (/^[a-zA-Z]$/.test(event.key)) {
+			event.preventDefault();
+			typeLetter(event.key.toUpperCase());
+		}
+	}
 
 	function resize() {
 		width = canvas.clientWidth;
@@ -22,7 +279,6 @@
 		canvas.width = Math.floor(width * dpr);
 		canvas.height = Math.floor(height * dpr);
 		ctx?.scale(dpr, dpr);
-
 		requestDraw();
 	}
 
@@ -30,77 +286,49 @@
 		ctx = canvas.getContext('2d');
 		resize();
 		window.addEventListener('resize', resize);
-
-		// The canvas only paints in the browser. Load the opening window here so
-		// the first zoomed-out view does not depend on a server filesystem.
-		if (previews.length === 0) {
-			void getPreviews(fetch, 0, 0, 3, 3).then((loaded) => {
-				previews = loaded;
-				requestDraw();
-			});
-		}
-
+		window.addEventListener('keydown', handleKey);
+		void loadArea(0, 0, 3, 3);
 		return () => {
 			window.removeEventListener('resize', resize);
+			window.removeEventListener('keydown', handleKey);
 		};
 	});
 
-	const MIN_ZOOM = 0.05;
-	const MAX_ZOOM = 10;
-
-	let zoom = 1;
-	let position = { x: 0, y: 0 };
-	let isDragging = false;
-	let mousePos = { x: 0, y: 0 };
-
-	let atlasDrawn = false;
-
-	const ATLAS_FONT_SIZE = 16;
-	const ATLAS_PADDING = 2;
-	const ATLAS_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-
-	function tryDrawAtlas() {
-		if (atlasDrawn) return;
-
-		fontAtlasCanvas.width = ATLAS_CHARS.length * (ATLAS_FONT_SIZE + ATLAS_PADDING);
-		fontAtlasCanvas.height = ATLAS_FONT_SIZE;
-
-		const atlasCtx = fontAtlasCanvas.getContext('2d');
-		if (!atlasCtx) return;
-
-		atlasCtx.font = `${ATLAS_FONT_SIZE}px monospace`;
-		atlasCtx.fillStyle = 'black';
-
-		for (let i = 0; i < ATLAS_CHARS.length; i++) {
-			const char = ATLAS_CHARS[i];
-			const x = i * (ATLAS_FONT_SIZE + ATLAS_PADDING);
-			atlasCtx.fillText(char, x, ATLAS_FONT_SIZE);
+	$effect(() => {
+		const word = activeWord();
+		if (!word) {
+			clueTitle = '';
+			clueText = 'Loading word…';
+			return;
 		}
 
-		atlasDrawn = true;
-	}
+		clueTitle = `${word.number} ${word.direction === 'across' ? 'Across' : 'Down'}`;
+		const size = chunkSize();
+		if (!size) {
+			clueText = 'Loading clue…';
+			return;
+		}
 
-	function drawAtlasChar(char: string, x: number, y: number, cellSize: number) {
-		tryDrawAtlas();
+		const chunkX = chunkIndexForCoord(word.x, size);
+		const chunkY = chunkIndexForCoord(word.y, size);
+		const key = getChunkKey(chunkX, chunkY);
+		const cached = clueCache[key];
+		if (cached) {
+			clueText = cached[clueKey(word)] ?? 'No clue.';
+			return;
+		}
 
-		if (!atlasDrawn || !ctx) return;
-
-		const index = ATLAS_CHARS.indexOf(char.toUpperCase());
-		if (index === -1) return;
-
-		const sx = index * (ATLAS_FONT_SIZE + ATLAS_PADDING);
-		const sy = 0;
-		const sw = ATLAS_FONT_SIZE;
-		const sh = ATLAS_FONT_SIZE;
-
-		ctx.drawImage(fontAtlasCanvas, sx, sy, sw, sh, x, y, cellSize, cellSize);
-	}
-
-	const BASE_CELL_SIZE = 20;
-	const MIN_CELL_SIZE = 5; // Minimum cell size to draw grid lines
-
-	let drawRequested = false;
-	const previewCache = new WeakMap<ChunkPreview, HTMLCanvasElement[]>();
+		clueText = 'Loading clue…';
+		let cancelled = false;
+		void getClues(fetch, chunkX, chunkY).then((file) => {
+			if (cancelled) return;
+			clueCache[key] = file;
+			clueText = file[clueKey(word)] ?? 'No clue.';
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	function getPreviewMipmaps(chunk: ChunkPreview): HTMLCanvasElement[] {
 		const cached = previewCache.get(chunk);
@@ -108,7 +336,7 @@
 
 		const { header, preview } = chunk;
 		const size = header.chunkSize;
-		knownChunkSize = size; // Update known chunk size based on the first preview chunk
+		knownChunkSize = size;
 		const base = document.createElement('canvas');
 		base.width = size;
 		base.height = size;
@@ -176,9 +404,15 @@
 	}
 
 	$effect(() => {
-		if (previews.length >= 0 && chunks.length >= 0 && ctx) {
-			requestDraw();
-		}
+		const mark =
+			wordVersion +
+			previews.length +
+			chunks.length +
+			(cursor?.x ?? 0) +
+			(cursor?.y ?? 0) +
+			(cursor ? cursor.direction.length : 0) +
+			(guesses ? 1 : 0);
+		if (ctx && Number.isFinite(mark)) requestDraw();
 	});
 
 	function drawGridLines(
@@ -259,15 +493,37 @@
 		drawGridLines(startRow, endRow, startCol, endCol, cellSize);
 	}
 
+	function visibleChunkBounds(
+		chunk: ChunkFull,
+		minX: number,
+		minY: number,
+		maxX: number,
+		maxY: number
+	) {
+		const { header, rows } = chunk;
+		if (
+			header.topLeft[0] + rows[0].length < minX ||
+			header.topLeft[0] > maxX ||
+			header.topLeft[1] + rows.length < minY ||
+			header.topLeft[1] > maxY
+		) {
+			return null;
+		}
+		return {
+			startRow: Math.max(header.topLeft[1], minY),
+			endRow: Math.min(header.topLeft[1] + rows.length, maxY),
+			startCol: Math.max(header.topLeft[0], minX),
+			endCol: Math.min(header.topLeft[0] + rows[0].length, maxX)
+		};
+	}
+
 	function draw() {
 		if (!ctx) return;
 
 		ctx.clearRect(0, 0, width, height);
-
 		ctx.strokeStyle = '#444';
 
 		const cellSize = BASE_CELL_SIZE * zoom;
-
 		const minX = Math.floor(-position.x / cellSize);
 		const minY = Math.floor(-position.y / cellSize);
 		const maxX = Math.ceil((width - position.x) / cellSize);
@@ -291,40 +547,124 @@
 			drawPreviewChunk(previewChunk, cellSize, minX, maxX, minY, maxY);
 		}
 
+		const filled = blockChar();
 		for (const chunk of chunks) {
+			const bounds = visibleChunkBounds(chunk, minX, minY, maxX, maxY);
+			if (!bounds) continue;
 			const { header, rows } = chunk;
-
-			if (
-				header.topLeft[0] + rows[0].length < minX ||
-				header.topLeft[0] > maxX ||
-				header.topLeft[1] + rows.length < minY ||
-				header.topLeft[1] > maxY
-			) {
-				continue; // Skip drawing this chunk if it's outside the visible area
-			}
-
-			const startRow = Math.max(header.topLeft[1], minY);
-			const endRow = Math.min(header.topLeft[1] + rows.length, maxY);
-			const startCol = Math.max(header.topLeft[0], minX);
-			const endCol = Math.min(header.topLeft[0] + rows[0].length, maxX);
-
-			for (let row = startRow; row < endRow; row++) {
-				for (let col = startCol; col < endCol; col++) {
+			for (let row = bounds.startRow; row < bounds.endRow; row++) {
+				for (let col = bounds.startCol; col < bounds.endCol; col++) {
 					const cell = rows[row - header.topLeft[1]][col - header.topLeft[0]];
-					const x = col * cellSize + position.x;
-					const y = row * cellSize + position.y;
-
-					ctx.fillStyle = cell === header.blockChar ? 'black' : 'white';
-					ctx.fillRect(x, y, cellSize, cellSize);
-
-					if (cell !== header.blockChar && cell !== ' ') {
-						drawAtlasChar(cell, x, y, cellSize);
-					}
+					ctx.fillStyle = cell === filled ? 'black' : 'white';
+					ctx.fillRect(
+						col * cellSize + position.x,
+						row * cellSize + position.y,
+						cellSize,
+						cellSize
+					);
 				}
 			}
-
-			drawGridLines(startRow, endRow, startCol, endCol, cellSize);
 		}
+
+		const word = cursor ? index.wordAt(cursor.x, cursor.y, cursor.direction) : undefined;
+		if (word) {
+			ctx.fillStyle = '#c5daf8';
+			const stepX = word.direction === 'across' ? 1 : 0;
+			const stepY = word.direction === 'down' ? 1 : 0;
+			for (let i = 0; i < word.length; i++) {
+				const col = word.x + stepX * i;
+				const row = word.y + stepY * i;
+				ctx.fillRect(col * cellSize + position.x, row * cellSize + position.y, cellSize, cellSize);
+			}
+		}
+		if (cursor) {
+			ctx.fillStyle = '#f6d365';
+			ctx.fillRect(
+				cursor.x * cellSize + position.x,
+				cursor.y * cellSize + position.y,
+				cellSize,
+				cellSize
+			);
+		}
+
+		for (const chunk of chunks) {
+			const bounds = visibleChunkBounds(chunk, minX, minY, maxX, maxY);
+			if (!bounds) continue;
+			drawGridLines(bounds.startRow, bounds.endRow, bounds.startCol, bounds.endCol, cellSize);
+		}
+
+		drawLettersAndNumbers(minX, minY, maxX, maxY, cellSize);
+	}
+
+	function drawLettersAndNumbers(
+		minX: number,
+		minY: number,
+		maxX: number,
+		maxY: number,
+		cellSize: number
+	) {
+		if (!ctx) return;
+
+		const dpr = window.devicePixelRatio || 1;
+		const snap = (value: number) => Math.round(value * dpr) / dpr;
+		const showNumbers = cellSize >= 16;
+		// Same size and baseline in every cell. A clue number must not shrink the letter.
+		const letterSize = Math.max(1, Math.floor(cellSize * 0.58));
+		const letterY = cellSize * 0.58;
+
+		ctx.fillStyle = '#111';
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		ctx.font = `700 ${letterSize}px system-ui, sans-serif`;
+
+		for (let row = minY; row < maxY; row++) {
+			for (let col = minX; col < maxX; col++) {
+				const guess = guesses[cellKey(col, row)];
+				if (!guess) continue;
+				ctx.fillText(
+					guess,
+					snap(col * cellSize + position.x + cellSize / 2),
+					snap(row * cellSize + position.y + letterY)
+				);
+			}
+		}
+
+		if (!showNumbers) return;
+
+		ctx.fillStyle = '#333';
+		ctx.textAlign = 'left';
+		ctx.textBaseline = 'top';
+
+		for (let row = minY; row < maxY; row++) {
+			for (let col = minX; col < maxX; col++) {
+				const slot = index.wordsAt(col, row);
+				const numbered =
+					slot?.across && slot.across.x === col && slot.across.y === row
+						? slot.across
+						: slot?.down && slot.down.x === col && slot.down.y === row
+							? slot.down
+							: undefined;
+				if (!numbered) continue;
+
+				const label = String(numbered.number);
+				const numberSize = Math.floor(
+					Math.min(cellSize * 0.24, (cellSize - 2) / (label.length * 0.62))
+				);
+				if (numberSize < 6) continue;
+
+				ctx.font = `${numberSize}px sans-serif`;
+				ctx.fillText(
+					label,
+					snap(col * cellSize + position.x + 1),
+					snap(row * cellSize + position.y + 1)
+				);
+			}
+		}
+	}
+
+	function canvasPoint(event: { clientX: number; clientY: number }) {
+		const rect = canvas.getBoundingClientRect();
+		return { x: event.clientX - rect.left, y: event.clientY - rect.top };
 	}
 
 	function handleWheel(event: WheelEvent) {
@@ -336,107 +676,134 @@
 		);
 		if (newZoom === zoom) return;
 
-		const mouseX = event.clientX;
-		const mouseY = event.clientY;
+		const { x: mouseX, y: mouseY } = canvasPoint(event);
 		const worldX = (mouseX - position.x) / zoom;
 		const worldY = (mouseY - position.y) / zoom;
-
-		position.x = mouseX - worldX * newZoom;
-		position.y = mouseY - worldY * newZoom;
-
+		position = { x: mouseX - worldX * newZoom, y: mouseY - worldY * newZoom };
 		zoom = newZoom;
 		requestDraw();
 	}
 
 	function handleMouseDown(event: MouseEvent) {
 		isDragging = true;
+		dragMoved = false;
+		mousePos = { x: event.clientX, y: event.clientY };
+	}
+
+	async function maybeLoadData() {
+		const size = chunkSize();
+		if (!size) return;
+		const cameraX = -position.x / size;
+		const cameraY = -position.y / size;
+
+		if (
+			Math.floor(cameraX) === Math.floor(lastChunkX) &&
+			Math.floor(cameraY) === Math.floor(lastChunkY)
+		) {
+			return;
+		}
+
+		lastChunkX = cameraX;
+		lastChunkY = cameraY;
+		await loadArea(cameraX, cameraY, width / size, height / size);
+	}
+
+	function handleMouseMove(event: MouseEvent) {
+		if (!isDragging) return;
+		const dx = event.clientX - mousePos.x;
+		const dy = event.clientY - mousePos.y;
+		if (!dragMoved && dx * dx + dy * dy < 16) return;
+		dragMoved = true;
+		position = { x: position.x + dx, y: position.y + dy };
 		mousePos = { x: event.clientX, y: event.clientY };
 		requestDraw();
 	}
 
-	// These are floats
-	let lastChunkX = 0;
-	let lastChunkY = 0;
-	let knownChunkSize = 0;
-
-	// This does not care about zoom
-	async function maybeLoadData() {
-		// Get current camera position in chunk coordinates
-		const cameraX = -position.x / knownChunkSize;
-		const cameraY = -position.y / knownChunkSize;
-
-		if (
-			Math.floor(cameraX) !== Math.floor(lastChunkX) ||
-			Math.floor(cameraY) !== Math.floor(lastChunkY)
-		) {
-			// Camera has moved to a new chunk, load new data
-			lastChunkX = cameraX;
-			lastChunkY = cameraY;
-
-			const cameraWidth = width / knownChunkSize;
-			const cameraHeight = height / knownChunkSize;
-
-			// TODO: Pass existing chunks here to prevent reloading chunks we already have
-			await Promise.all([
-				getFullChunks(
-					fetch,
-					cameraX,
-					cameraY,
-					cameraWidth,
-					cameraHeight,
-					chunks.map((c) => c.key)
-				),
-				getPreviews(
-					fetch,
-					cameraX,
-					cameraY,
-					cameraWidth,
-					cameraHeight,
-					previews.map((preview) => preview.key)
-				)
-			]).then(([newChunks, newPreviews]) => {
-				chunks = [...chunks, ...newChunks];
-				previews = [...previews, ...newPreviews];
-				requestDraw();
-			});
-		}
-	}
-
-	function handleMouseMove(event: MouseEvent) {
-		if (isDragging) {
-			const dx = event.clientX - mousePos.x;
-			const dy = event.clientY - mousePos.y;
-			position = { x: position.x + dx, y: position.y + dy };
-			mousePos = { x: event.clientX, y: event.clientY };
-			requestDraw();
-		}
-	}
-
-	function handleMouseUpOrLeave() {
+	function handleMouseUp(event: MouseEvent) {
+		const wasDrag = dragMoved;
 		isDragging = false;
+		if (!wasDrag) {
+			const { x: mouseX, y: mouseY } = canvasPoint(event);
+			const cellSize = BASE_CELL_SIZE * zoom;
+			if (cellSize > 0) {
+				selectCell(
+					Math.floor((mouseX - position.x) / cellSize),
+					Math.floor((mouseY - position.y) / cellSize)
+				);
+			}
+		}
 		void maybeLoadData();
 	}
 </script>
 
-<canvas
-	id="crosswordCanvas"
-	bind:this={canvas}
-	onwheel={handleWheel}
-	onmousedown={handleMouseDown}
-	onmousemove={handleMouseMove}
-	onmouseup={handleMouseUpOrLeave}
-	onmouseleave={handleMouseUpOrLeave}
-></canvas>
+<div class="shell">
+	<canvas
+		id="crosswordCanvas"
+		bind:this={canvas}
+		onwheel={handleWheel}
+		onmousedown={handleMouseDown}
+		onmousemove={handleMouseMove}
+		onmouseup={handleMouseUp}
+		onmouseleave={() => {
+			if (!isDragging) return;
+			isDragging = false;
+			void maybeLoadData();
+		}}
+	></canvas>
 
-<canvas id="fontAtlasCanvas" bind:this={fontAtlasCanvas}></canvas>
+	<div class="cluebar">
+		<button type="button" onclick={() => stepWord(-1)}>Prev</button>
+		<p>
+			{#if clueTitle}
+				<strong>{clueTitle}</strong>
+				{clueText}
+			{:else}
+				{clueText}
+			{/if}
+		</p>
+		<button type="button" onclick={() => stepWord(1)}>Next</button>
+	</div>
+</div>
 
 <style>
-	#crosswordCanvas {
-		width: 100%;
+	.shell {
+		display: flex;
+		flex-direction: column;
 		height: 100%;
+		background: #c8c8c8;
+		user-select: none;
 	}
 
-	#fontAtlasCanvas {
-		display: none;
+	.cluebar {
+		display: flex;
+		gap: 12px;
+		align-items: center;
+		padding: 8px 12px;
+		background: #000;
+		color: #fff;
+		font:
+			16px/1.35 system-ui,
+			sans-serif;
+	}
+
+	.cluebar p {
+		flex: 1;
+		margin: 0;
+		min-width: 0;
+	}
+
+	.cluebar button {
+		background: none;
+		border: none;
+		color: inherit;
+		font: inherit;
+		padding: 6px 12px;
+		cursor: pointer;
+	}
+
+	#crosswordCanvas {
+		flex: 1;
+		width: 100%;
+		min-height: 0;
 	}
 </style>
