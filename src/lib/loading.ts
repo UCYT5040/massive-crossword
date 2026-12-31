@@ -1,4 +1,11 @@
-import { getChunkKey, getChunkPath, type ChunkFull, type ChunkPreview } from '#lib/chunk.ts';
+import {
+	getChunkKey,
+	getChunkPath,
+	getPreviewPath,
+	parseChunkPreview,
+	type ChunkFull,
+	type ChunkPreview
+} from '#lib/chunk.ts';
 import type { Header } from './header';
 
 const FULL_CHUNK_PADDING = 1; // Number of chunks to load around the camera view for preview data
@@ -57,21 +64,50 @@ export async function getFullChunks(
 	return chunks;
 }
 
+const PREVIEW_CHUNK_PADDING = 2; // Number of chunks to load around the camera view for preview data
+
+/**
+ * Loads zoomed-out preview data for the camera.
+ * Each preview is a static file, same as a full chunk, so this works on hosts
+ * that serve `static/` from a CDN and do not expose it to the server runtime.
+ * @param alreadyHaveChunks Chunk keys the client already has
+ */
 export async function getPreviews(
 	fetch: typeof window.fetch,
 	cameraX: number,
 	cameraY: number,
 	cameraWidth: number,
-	cameraHeight: number
+	cameraHeight: number,
+	alreadyHaveChunks: string[] = []
 ): Promise<ChunkPreview[]> {
-	const response = await fetch(
-		`/load/previews?chunkX=${cameraX}&chunkY=${cameraY}&cameraWidth=${cameraWidth}&cameraHeight=${cameraHeight}`
-	);
+	const startX = Math.floor(cameraX) - PREVIEW_CHUNK_PADDING;
+	const endX = Math.ceil(cameraX + cameraWidth) + PREVIEW_CHUNK_PADDING;
+	const startY = Math.floor(cameraY) - PREVIEW_CHUNK_PADDING;
+	const endY = Math.ceil(cameraY + cameraHeight) + PREVIEW_CHUNK_PADDING;
 
-	if (!response.ok) {
-		throw new Error(`Failed to fetch preview data: ${response.statusText}`);
+	const previewPromises: Promise<ChunkPreview | null>[] = [];
+
+	for (let x = startX; x <= endX; x++) {
+		for (let y = startY; y <= endY; y++) {
+			const key = getChunkKey(x, y);
+			if (alreadyHaveChunks.includes(key)) {
+				continue;
+			}
+
+			previewPromises.push(
+				fetch(getPreviewPath(x, y)).then(async (response) => {
+					if (!response.ok) {
+						return null;
+					}
+
+					return parseChunkPreview(await response.text(), key);
+				})
+			);
+		}
 	}
 
-	const data = (await response.json()) as ChunkPreview[];
-	return data;
+	const previews = (await Promise.all(previewPromises)).filter(
+		(preview): preview is ChunkPreview => !!preview
+	);
+	return previews;
 }

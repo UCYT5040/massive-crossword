@@ -23,6 +23,9 @@ Thumbs.db
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 
+# Derived from static/chunks (rebuilt by dev, build, and generate)
+static/previews/
+
 # Raw dictionary dumps
 raw_dictionaries/*.jsonl
 raw_dictionaries/*.jsonl.gz

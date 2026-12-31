@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { extractPreviews } from './extract-previews.ts';
 import type { Header } from '../src/lib/header';
 import { loadDictionary, type Dictionary } from './lib/dictionaries';
 import {
@@ -1440,3 +1441,4 @@ const state = placeSeedTermsInCircle(seedTerms, R);
 
 runFillInRounds(seedTerms, catalog, state, validTerms, FILL_IN_ROUNDS);
 await writePuzzleChunks(state.entries, chunkSize, halfChunkSize, OUTPUT_DIR);
+await extractPreviews();

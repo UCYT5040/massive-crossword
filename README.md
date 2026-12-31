@@ -6,8 +6,6 @@ Terms are vector embedded so that similar terms are placed near each other in th
 
 ## Current Limitations
 
-**Previews (i.e., the grid when you zoom out far) do not load properly on Vercel (or any other serverless platform).** This will be fixed once I switch to a proper storage solution.
-
 1. Generation is slow.
 2. Clues from `dictionary2` are very low quality: I will work to generate better clues in the future.
 3. Crosswords are not playable: you can only view the solved crossword to see the layout.
@@ -33,6 +31,8 @@ After embedding, you can generate a crossword using `npm run generate-crossword`
 ## Serving
 
 Once generation is complete, this is just a SvelteKit app. You can run it with `npm run dev`. The crossword is served at `http://localhost:5173/`.
+
+Zoomed-out previews are the first two lines of each chunk (the header and a run-length-encoded grid). `npm run dev`, `npm run build`, and `npm run generate` copy those lines into `static/previews`. The browser requests each preview as its own static file. That works on serverless hosts, which serve `static/` from a CDN and do not put those files on the function filesystem.
 
 ## AI Disclaimer
 

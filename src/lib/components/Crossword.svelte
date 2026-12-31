@@ -4,7 +4,8 @@
 	import type { ChunkPreview, ChunkFull } from '#lib/chunk.ts';
 	import { getPreviews, getFullChunks } from '#lib/loading.ts';
 
-	let { chunks = [], previews }: { chunks?: ChunkFull[]; previews: ChunkPreview[] } = $props();
+	let { chunks = [], previews = [] }: { chunks?: ChunkFull[]; previews?: ChunkPreview[] } =
+		$props();
 
 	let canvas: HTMLCanvasElement;
 	let ctx: CanvasRenderingContext2D | null = null;
@@ -29,6 +30,16 @@
 		ctx = canvas.getContext('2d');
 		resize();
 		window.addEventListener('resize', resize);
+
+		// The canvas only paints in the browser. Load the opening window here so
+		// the first zoomed-out view does not depend on a server filesystem.
+		if (previews.length === 0) {
+			void getPreviews(fetch, 0, 0, 3, 3).then((loaded) => {
+				previews = loaded;
+				requestDraw();
+			});
+		}
+
 		return () => {
 			window.removeEventListener('resize', resize);
 		};
@@ -375,7 +386,14 @@
 					cameraHeight,
 					chunks.map((c) => c.key)
 				),
-				getPreviews(fetch, cameraX, cameraY, cameraWidth, cameraHeight)
+				getPreviews(
+					fetch,
+					cameraX,
+					cameraY,
+					cameraWidth,
+					cameraHeight,
+					previews.map((preview) => preview.key)
+				)
 			]).then(([newChunks, newPreviews]) => {
 				chunks = [...chunks, ...newChunks];
 				previews = [...previews, ...newPreviews];

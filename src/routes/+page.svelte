@@ -5,7 +5,7 @@
 	const { data }: PageProps = $props();
 </script>
 
-<Crossword chunks={data.chunks} previews={data.preview} />
+<Crossword chunks={data.chunks} />
 
 <style>
 	:global(body) {
