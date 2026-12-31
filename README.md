@@ -42,6 +42,7 @@ I made use of quite a bit of AI to create this project:
 - I usually have inline completions enabled
 - The original crossword generation algorithm was written by me
 - Later iterations (primarily performance improvements) were written by an LLM
-- The rest of the application was partially written by myself and partially written by an LLM (e.g., I wrote the base Crossword component, but had an LLM implement a few updates to it)
+- The middle portion of the application was partially written by myself and partially written by an LLM (e.g., I wrote the base Crossword component, but had an LLM implement a few updates to it)
+- The final touches (the interface, checking, etc.) were fully LLM.
 
 In the end, I would not consider this to be a "slop" project: in fact, I think the generation shortcomings are more due to my poor algorithm design than LLM use.
