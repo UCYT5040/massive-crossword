@@ -9,6 +9,7 @@ Terms are vector embedded so that similar terms are placed near each other in th
 1. Generation is slow.
 2. Clues from `dictionary2` are very low quality: I will work to generate better clues in the future. The player sees the first listed definition.
 3. Generation can cause weird patterns (based on how the algorithm works).
+4. Personalized mode does not work on the Vercel deployment. This is simply a limitation with using a serverless environment, so there's not really much I can do about it.
 
 This project is a work in progress.
 
