@@ -113,6 +113,7 @@ export class WordIndex {
 	private readonly loaded = new Set<string>();
 	private readonly byStart = new Map<string, WordEntry>();
 	private readonly byCell = new Map<string, CellSlot>();
+	private readonly byClue = new Map<string, WordEntry>();
 
 	hasChunk(key: string): boolean {
 		return this.loaded.has(key);
@@ -128,6 +129,7 @@ export class WordIndex {
 
 		for (const word of words) {
 			this.byStart.set(startKey(word.x, word.y, word.direction), word);
+			this.byClue.set(clueKey(word), word);
 			const stepX = word.direction === 'across' ? 1 : 0;
 			const stepY = word.direction === 'down' ? 1 : 0;
 			for (let i = 0; i < word.length; i++) {
@@ -140,6 +142,10 @@ export class WordIndex {
 				slot[word.direction] = word;
 			}
 		}
+	}
+
+	wordByClue(key: string): WordEntry | undefined {
+		return this.byClue.get(key);
 	}
 
 	wordAt(x: number, y: number, direction: Direction): WordEntry | undefined {

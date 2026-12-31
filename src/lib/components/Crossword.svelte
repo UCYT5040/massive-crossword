@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
 		chunkIndexForCoord,
@@ -8,6 +8,13 @@
 		type ChunkPreview
 	} from '#lib/chunk.ts';
 	import { getClues, getFullChunks, getPreviews, getWordChunks } from '#lib/loading.ts';
+	import {
+		guessesFrom,
+		readProgress,
+		writeProgress,
+		type CheckMode,
+		type SavedProgress
+	} from '#lib/progress.ts';
 	import {
 		cellKey,
 		clueKey,
@@ -29,25 +36,27 @@
 	const index = new WordIndex();
 	const clueCache: Record<string, Record<string, string>> = {};
 
-	type CheckMode = 'word' | 'cell' | 'off';
-
 	const checkModes: { id: CheckMode; label: string }[] = [
 		{ id: 'word', label: 'Auto word' },
 		{ id: 'cell', label: 'Auto cell' },
 		{ id: 'off', label: 'No checks' }
 	];
 
-	let cursor = $state<{ x: number; y: number; direction: Direction } | null>(null);
-	let guesses = $state<Record<string, string>>({});
+	const saved = readProgress();
+	const pendingSolved = new SvelteSet(saved?.solved ?? []);
+	const solvedNow = new SvelteSet<string>();
+
+	let cursor = $state<{ x: number; y: number; direction: Direction } | null>(saved?.cursor ?? null);
+	let guesses = $state<Record<string, string>>(saved ? guessesFrom(saved.cells) : {});
 	let wordVersion = $state(0);
 	let clueTitle = $state('');
 	let clueText = $state('Loading word…');
-	let checkMode = $state<CheckMode>('off');
+	let checkMode = $state<CheckMode>(saved?.mode ?? 'off');
 	let menuOpen = $state(false);
 	let menuRoot = $state<HTMLDivElement | null>(null);
 
-	let zoom = 1;
-	let position = { x: 0, y: 0 };
+	let zoom = saved?.view.zoom ?? 1;
+	let position = { x: saved?.view.x ?? 0, y: saved?.view.y ?? 0 };
 	let isDragging = false;
 	let dragMoved = false;
 	let mousePos = { x: 0, y: 0 };
@@ -60,6 +69,10 @@
 	const MAX_ZOOM = 10;
 	const BASE_CELL_SIZE = 20;
 	const MIN_CELL_SIZE = 5;
+
+	if (zoom < MIN_ZOOM || zoom > MAX_ZOOM) zoom = 1;
+
+	let saveTimer: number | undefined;
 
 	let drawRequested = false;
 	const previewCache = new WeakMap<ChunkPreview, HTMLCanvasElement[]>();
@@ -122,6 +135,113 @@
 			if (guess !== solution) correct = false;
 		}
 		return correct ? 'correct' : 'wrong';
+	}
+
+	function wordCheck(word: WordEntry): 'correct' | 'incorrect' | 'unknown' {
+		let correct = true;
+		for (let offset = 0; offset < word.length; offset++) {
+			const cell = wordCell(word, offset);
+			const solution = solutionAt(cell.x, cell.y);
+			if (!solution) return 'unknown';
+			if (guesses[cellKey(cell.x, cell.y)] !== solution) correct = false;
+		}
+		return correct ? 'correct' : 'incorrect';
+	}
+
+	function refreshSolvedAt(x: number, y: number) {
+		const slot = index.wordsAt(x, y);
+		for (const word of [slot?.across, slot?.down]) {
+			if (!word) continue;
+			const key = clueKey(word);
+			const state = wordCheck(word);
+			if (state === 'correct') solvedNow.add(key);
+			else if (state === 'incorrect') solvedNow.delete(key);
+		}
+	}
+
+	function expandSolved() {
+		if (pendingSolved.size === 0) return;
+		const next = { ...guesses };
+		let changed = false;
+		for (const key of [...pendingSolved]) {
+			const word = index.wordByClue(key);
+			if (!word) continue;
+			const letters: { id: string; solution: string }[] = [];
+			let ready = true;
+			for (let offset = 0; offset < word.length; offset++) {
+				const cell = wordCell(word, offset);
+				const solution = solutionAt(cell.x, cell.y);
+				if (!solution) {
+					ready = false;
+					break;
+				}
+				letters.push({ id: cellKey(cell.x, cell.y), solution });
+			}
+			if (!ready) continue;
+			const conflict = letters.some((letter) => {
+				const guess = next[letter.id];
+				return guess !== undefined && guess !== letter.solution;
+			});
+			pendingSolved.delete(key);
+			if (conflict) {
+				refreshSolvedAt(word.x, word.y);
+				continue;
+			}
+			for (const letter of letters) {
+				if (next[letter.id] === letter.solution) continue;
+				next[letter.id] = letter.solution;
+				changed = true;
+			}
+			solvedNow.add(key);
+		}
+		if (changed) guesses = next;
+	}
+
+	function cellCoveredByCorrectWord(x: number, y: number): boolean {
+		const slot = index.wordsAt(x, y);
+		for (const word of [slot?.across, slot?.down]) {
+			if (!word) continue;
+			const key = clueKey(word);
+			if (solvedNow.has(key) || pendingSolved.has(key)) return true;
+		}
+		return false;
+	}
+
+	function buildProgress(): SavedProgress {
+		const solved = new SvelteSet(pendingSolved);
+		for (const key of solvedNow) solved.add(key);
+		const cells: [number, number, string][] = [];
+		for (const [key, letter] of Object.entries(guesses)) {
+			if (!/^[A-Z]$/.test(letter)) continue;
+			const comma = key.indexOf(',');
+			const x = Number(key.slice(0, comma));
+			const y = Number(key.slice(comma + 1));
+			if (!Number.isInteger(x) || !Number.isInteger(y)) continue;
+			if (cellCoveredByCorrectWord(x, y)) continue;
+			cells.push([x, y, letter]);
+		}
+		cells.sort((left, right) => left[1] - right[1] || left[0] - right[0]);
+		return {
+			v: 1,
+			mode: checkMode,
+			cursor,
+			view: { zoom, x: position.x, y: position.y },
+			solved: [...solved].sort(),
+			cells
+		};
+	}
+
+	function persistProgress() {
+		if (typeof window === 'undefined') return;
+		window.clearTimeout(saveTimer);
+		saveTimer = undefined;
+		writeProgress(buildProgress());
+	}
+
+	function scheduleSave() {
+		if (typeof window === 'undefined') return;
+		window.clearTimeout(saveTimer);
+		saveTimer = window.setTimeout(persistProgress, 1000);
 	}
 
 	/** Black until checked. Blue is a correct letter and stays locked. */
@@ -208,10 +328,21 @@
 			getWordChunks(fetch, cameraX, cameraY, cameraWidth, cameraHeight, index.loadedKeys())
 		]);
 
-		if (newChunks.length > 0) chunks = [...chunks, ...newChunks];
+		if (newChunks.length > 0) {
+			chunks = [...chunks, ...newChunks];
+			for (const key of Object.keys(guesses)) {
+				const comma = key.indexOf(',');
+				refreshSolvedAt(Number(key.slice(0, comma)), Number(key.slice(comma + 1)));
+			}
+		}
 		if (newPreviews.length > 0) previews = [...previews, ...newPreviews];
 		if (newWords.length > 0) {
-			for (const file of newWords) index.add(file.key, file.words);
+			for (const file of newWords) {
+				index.add(file.key, file.words);
+				for (const word of file.words) {
+					if (guesses[cellKey(word.x, word.y)]) refreshSolvedAt(word.x, word.y);
+				}
+			}
 			wordVersion += 1;
 		}
 		if (!cursor) {
@@ -294,6 +425,7 @@
 
 		const cell = wordCell(word, offset);
 		guesses = { ...guesses, [cellKey(cell.x, cell.y)]: letter };
+		refreshSolvedAt(cell.x, cell.y);
 		if (offset + 1 >= word.length) {
 			cursor = { x: cell.x, y: cell.y, direction: cursor.direction };
 			ensureVisible(cell.x, cell.y);
@@ -311,6 +443,7 @@
 			const next = { ...guesses };
 			delete next[key];
 			guesses = next;
+			refreshSolvedAt(cursor.x, cursor.y);
 			requestDraw();
 			return;
 		}
@@ -323,6 +456,7 @@
 			const next = { ...guesses };
 			delete next[cellKey(previous.x, previous.y)];
 			guesses = next;
+			refreshSolvedAt(previous.x, previous.y);
 		}
 		cursor = { x: previous.x, y: previous.y, direction: cursor.direction };
 		ensureVisible(previous.x, previous.y);
@@ -376,10 +510,21 @@
 		resize();
 		window.addEventListener('resize', resize);
 		window.addEventListener('keydown', handleKey);
-		void loadArea(0, 0, 3, 3);
+		window.addEventListener('pagehide', persistProgress);
+		void loadArea(0, 0, 3, 3).then(() => {
+			if (!cursor) return;
+			const size = chunkSize();
+			if (!size) return;
+			const chunkX = chunkIndexForCoord(cursor.x, size);
+			const chunkY = chunkIndexForCoord(cursor.y, size);
+			if (!areaReady(chunkX, chunkY)) void loadArea(chunkX, chunkY, 1, 1);
+		});
 		return () => {
 			window.removeEventListener('resize', resize);
 			window.removeEventListener('keydown', handleKey);
+			window.removeEventListener('pagehide', persistProgress);
+			window.clearTimeout(saveTimer);
+			persistProgress();
 		};
 	});
 
@@ -503,6 +648,23 @@
 			(guesses ? 1 : 0) +
 			(checkMode === 'word' ? 1 : checkMode === 'cell' ? 2 : 3);
 		if (ctx && Number.isFinite(mark)) requestDraw();
+	});
+
+	$effect(() => {
+		const ready = wordVersion + chunks.length;
+		if (ready < 0) return;
+		untrack(() => expandSolved());
+	});
+
+	$effect(() => {
+		const mark =
+			wordVersion +
+			(cursor?.x ?? 0) +
+			(cursor?.y ?? 0) +
+			(cursor ? cursor.direction.length : 0) +
+			(guesses ? 1 : 0) +
+			(checkMode === 'word' ? 1 : checkMode === 'cell' ? 2 : 3);
+		if (Number.isFinite(mark)) scheduleSave();
 	});
 
 	function drawGridLines(
@@ -773,6 +935,7 @@
 		position = { x: mouseX - worldX * newZoom, y: mouseY - worldY * newZoom };
 		zoom = newZoom;
 		requestDraw();
+		scheduleSave();
 	}
 
 	function handleMouseDown(event: MouseEvent) {
@@ -824,6 +987,7 @@
 			}
 		}
 		void maybeLoadData();
+		scheduleSave();
 	}
 </script>
 
