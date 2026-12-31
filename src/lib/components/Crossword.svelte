@@ -29,11 +29,22 @@
 	const index = new WordIndex();
 	const clueCache: Record<string, Record<string, string>> = {};
 
+	type CheckMode = 'word' | 'cell' | 'off';
+
+	const checkModes: { id: CheckMode; label: string }[] = [
+		{ id: 'word', label: 'Auto word' },
+		{ id: 'cell', label: 'Auto cell' },
+		{ id: 'off', label: 'No checks' }
+	];
+
 	let cursor = $state<{ x: number; y: number; direction: Direction } | null>(null);
 	let guesses = $state<Record<string, string>>({});
 	let wordVersion = $state(0);
 	let clueTitle = $state('');
 	let clueText = $state('Loading word…');
+	let checkMode = $state<CheckMode>('off');
+	let menuOpen = $state(false);
+	let menuRoot = $state<HTMLDivElement | null>(null);
 
 	let zoom = 1;
 	let position = { x: 0, y: 0 };
@@ -87,6 +98,69 @@
 		const char = cellAt(x, y);
 		if (char !== null) return char !== blockChar() && char !== ' ';
 		return index.wordsAt(x, y) !== undefined;
+	}
+
+	function solutionAt(x: number, y: number): string | null {
+		const char = cellAt(x, y);
+		if (char === null || char === blockChar() || char === ' ') return null;
+		return char.toUpperCase();
+	}
+
+	function wordCell(word: WordEntry, offset: number): { x: number; y: number } {
+		return word.direction === 'across'
+			? { x: word.x + offset, y: word.y }
+			: { x: word.x, y: word.y + offset };
+	}
+
+	function wordStatus(word: WordEntry): 'open' | 'wrong' | 'correct' {
+		let correct = true;
+		for (let offset = 0; offset < word.length; offset++) {
+			const cell = wordCell(word, offset);
+			const guess = guesses[cellKey(cell.x, cell.y)];
+			const solution = solutionAt(cell.x, cell.y);
+			if (!guess || !solution) return 'open';
+			if (guess !== solution) correct = false;
+		}
+		return correct ? 'correct' : 'wrong';
+	}
+
+	/** Black until checked. Blue is a correct letter and stays locked. */
+	function letterTone(x: number, y: number): 'black' | 'blue' | 'red' {
+		if (checkMode === 'off') return 'black';
+		const guess = guesses[cellKey(x, y)];
+		if (!guess) return 'black';
+
+		if (checkMode === 'cell') {
+			const solution = solutionAt(x, y);
+			if (!solution) return 'black';
+			return guess === solution ? 'blue' : 'red';
+		}
+
+		const slot = index.wordsAt(x, y);
+		let wrong = false;
+		for (const word of [slot?.across, slot?.down]) {
+			if (!word) continue;
+			const status = wordStatus(word);
+			if (status === 'correct') return 'blue';
+			if (status === 'wrong') wrong = true;
+		}
+		return wrong ? 'red' : 'black';
+	}
+
+	function isLocked(x: number, y: number): boolean {
+		return letterTone(x, y) === 'blue';
+	}
+
+	function chooseCheckMode(mode: CheckMode) {
+		checkMode = mode;
+		menuOpen = false;
+	}
+
+	function onPointerDown(event: PointerEvent) {
+		if (!menuOpen || !menuRoot) return;
+		const target = event.target;
+		if (target instanceof Node && menuRoot.contains(target)) return;
+		menuOpen = false;
 	}
 
 	function areaReady(chunkX: number, chunkY: number): boolean {
@@ -210,20 +284,30 @@
 	function typeLetter(letter: string) {
 		const word = activeWord();
 		if (!cursor || !word) return;
-		const offset = cursor.direction === 'across' ? cursor.x - word.x : cursor.y - word.y;
-		guesses = { ...guesses, [cellKey(cursor.x, cursor.y)]: letter };
-		if (offset + 1 >= word.length) return;
-		cursor =
-			cursor.direction === 'across'
-				? { x: cursor.x + 1, y: cursor.y, direction: cursor.direction }
-				: { x: cursor.x, y: cursor.y + 1, direction: cursor.direction };
-		ensureVisible(cursor.x, cursor.y);
+		let offset = cursor.direction === 'across' ? cursor.x - word.x : cursor.y - word.y;
+		while (offset < word.length) {
+			const cell = wordCell(word, offset);
+			if (!isLocked(cell.x, cell.y)) break;
+			offset++;
+		}
+		if (offset >= word.length) return;
+
+		const cell = wordCell(word, offset);
+		guesses = { ...guesses, [cellKey(cell.x, cell.y)]: letter };
+		if (offset + 1 >= word.length) {
+			cursor = { x: cell.x, y: cell.y, direction: cursor.direction };
+			ensureVisible(cell.x, cell.y);
+			return;
+		}
+		const next = wordCell(word, offset + 1);
+		cursor = { x: next.x, y: next.y, direction: cursor.direction };
+		ensureVisible(next.x, next.y);
 	}
 
 	function erase() {
 		if (!cursor) return;
 		const key = cellKey(cursor.x, cursor.y);
-		if (guesses[key]) {
+		if (guesses[key] && !isLocked(cursor.x, cursor.y)) {
 			const next = { ...guesses };
 			delete next[key];
 			guesses = next;
@@ -234,17 +318,22 @@
 		if (!word) return;
 		const offset = cursor.direction === 'across' ? cursor.x - word.x : cursor.y - word.y;
 		if (offset <= 0) return;
-		const x = cursor.direction === 'across' ? cursor.x - 1 : cursor.x;
-		const y = cursor.direction === 'down' ? cursor.y - 1 : cursor.y;
-		const next = { ...guesses };
-		delete next[cellKey(x, y)];
-		guesses = next;
-		cursor = { x, y, direction: cursor.direction };
-		ensureVisible(x, y);
+		const previous = wordCell(word, offset - 1);
+		if (!isLocked(previous.x, previous.y)) {
+			const next = { ...guesses };
+			delete next[cellKey(previous.x, previous.y)];
+			guesses = next;
+		}
+		cursor = { x: previous.x, y: previous.y, direction: cursor.direction };
+		ensureVisible(previous.x, previous.y);
 	}
 
 	function handleKey(event: KeyboardEvent) {
 		if (event.metaKey || event.ctrlKey || event.altKey) return;
+		if (event.key === 'Escape') {
+			menuOpen = false;
+			return;
+		}
 		if (event.key === 'ArrowLeft') {
 			event.preventDefault();
 			moveCursor(-1, 0);
@@ -411,7 +500,8 @@
 			(cursor?.x ?? 0) +
 			(cursor?.y ?? 0) +
 			(cursor ? cursor.direction.length : 0) +
-			(guesses ? 1 : 0);
+			(guesses ? 1 : 0) +
+			(checkMode === 'word' ? 1 : checkMode === 'cell' ? 2 : 3);
 		if (ctx && Number.isFinite(mark)) requestDraw();
 	});
 
@@ -612,7 +702,6 @@
 		const letterSize = Math.max(1, Math.floor(cellSize * 0.58));
 		const letterY = cellSize * 0.58;
 
-		ctx.fillStyle = '#111';
 		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
 		ctx.font = `700 ${letterSize}px system-ui, sans-serif`;
@@ -621,6 +710,8 @@
 			for (let col = minX; col < maxX; col++) {
 				const guess = guesses[cellKey(col, row)];
 				if (!guess) continue;
+				const tone = letterTone(col, row);
+				ctx.fillStyle = tone === 'blue' ? '#1d4ed8' : tone === 'red' ? '#dc2626' : '#111';
 				ctx.fillText(
 					guess,
 					snap(col * cellSize + position.x + cellSize / 2),
@@ -762,8 +853,36 @@
 			{/if}
 		</p>
 		<button type="button" onclick={() => stepWord(1)}>Next</button>
+		<div class="menu" bind:this={menuRoot}>
+			<button
+				type="button"
+				aria-label="Check mode"
+				aria-haspopup="menu"
+				aria-expanded={menuOpen}
+				onclick={() => (menuOpen = !menuOpen)}
+			>
+				…
+			</button>
+			{#if menuOpen}
+				<div class="menu-panel" role="menu">
+					{#each checkModes as mode (mode.id)}
+						<button
+							type="button"
+							role="menuitemradio"
+							aria-checked={checkMode === mode.id}
+							class:selected={checkMode === mode.id}
+							onclick={() => chooseCheckMode(mode.id)}
+						>
+							{mode.label}
+						</button>
+					{/each}
+				</div>
+			{/if}
+		</div>
 	</div>
 </div>
+
+<svelte:window onpointerdown={onPointerDown} />
 
 <style>
 	.shell {
@@ -799,6 +918,42 @@
 		font: inherit;
 		padding: 6px 12px;
 		cursor: pointer;
+	}
+
+	.menu {
+		position: relative;
+	}
+
+	.menu-panel {
+		position: absolute;
+		right: 0;
+		bottom: calc(100% + 8px);
+		z-index: 2;
+		display: flex;
+		flex-direction: column;
+		min-width: 160px;
+		padding: 4px 0;
+		background: #000;
+		border: 1px solid #444;
+	}
+
+	.menu-panel button {
+		text-align: left;
+		white-space: nowrap;
+	}
+
+	.menu-panel button::before {
+		content: '';
+		display: inline-block;
+		width: 1.25em;
+	}
+
+	.menu-panel button.selected {
+		color: #f6d365;
+	}
+
+	.menu-panel button.selected::before {
+		content: '✓';
 	}
 
 	#crosswordCanvas {
