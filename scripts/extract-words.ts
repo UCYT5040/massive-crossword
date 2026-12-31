@@ -4,6 +4,7 @@ import path from 'node:path';
 import { parse } from 'csv-parse';
 import { chunkIndexForCoord, getChunkKey } from '../src/lib/chunk.ts';
 import type { Header } from '../src/lib/header.ts';
+import { extractBuckets } from './extract-buckets.ts';
 
 const MIN_WORD_LENGTH = 3;
 const CLUE_LIMIT = 400;
@@ -171,7 +172,10 @@ export async function extractWords(root = path.resolve(import.meta.dirname, '..'
 	const stampPath = path.join(wordsDir, '.stamp');
 	try {
 		const stamp = await stat(stampPath);
-		if (stamp.mtimeMs >= (await newestMtime(inputs))) return;
+		if (stamp.mtimeMs >= (await newestMtime(inputs))) {
+			await extractBuckets(root);
+			return;
+		}
 	} catch {
 		// No stamp yet.
 	}
@@ -260,4 +264,5 @@ export async function extractWords(root = path.resolve(import.meta.dirname, '..'
 	console.log(
 		`Word index: ${ordered.length} words in ${geometry.size} chunks (${missing} without a dictionary clue).`
 	);
+	await extractBuckets(root);
 }

@@ -1,3 +1,4 @@
+import { type WalkMode } from './walk.ts';
 import { cellKey, type Direction } from './words.ts';
 
 export type CheckMode = 'word' | 'cell' | 'off';
@@ -7,6 +8,8 @@ const STORAGE_KEY = 'massive-crossword-progress';
 export interface SavedProgress {
 	v: 1;
 	mode: CheckMode;
+	/** How Next and Prev choose a word. Missing saves stay on standard. */
+	walk: WalkMode;
 	cursor: { x: number; y: number; direction: Direction } | null;
 	view: { zoom: number; x: number; y: number };
 	/** Clue keys, such as "165212a", for words that match the solution. */
@@ -31,6 +34,7 @@ export function readProgress(): SavedProgress | null {
 		return {
 			v: 1,
 			mode: isMode(record.mode) ? record.mode : 'off',
+			walk: isWalk(record.walk) ? record.walk : 'standard',
 			cursor: parseCursor(record.cursor),
 			view: parseView(record.view),
 			solved: decodeSolved(record.solved),
@@ -49,6 +53,7 @@ export function writeProgress(progress: SavedProgress): void {
 			JSON.stringify({
 				v: 1,
 				mode: progress.mode,
+				walk: progress.walk,
 				cursor: progress.cursor
 					? [progress.cursor.x, progress.cursor.y, progress.cursor.direction === 'down' ? 'd' : 'a']
 					: null,
@@ -70,6 +75,10 @@ export function guessesFrom(cells: [number, number, string][]): Record<string, s
 
 function isMode(value: unknown): value is CheckMode {
 	return value === 'word' || value === 'cell' || value === 'off';
+}
+
+function isWalk(value: unknown): value is WalkMode {
+	return value === 'standard' || value === 'personalized';
 }
 
 function parseCursor(value: unknown): SavedProgress['cursor'] {

@@ -15,6 +15,8 @@
 		type CheckMode,
 		type SavedProgress
 	} from '#lib/progress.ts';
+	import { bindSolvedKeys, creditSolved, pickNext } from '#lib/pick.ts';
+	import { readWalk, sameStop, writeWalk, type WalkMode, type WalkStop } from '#lib/walk.ts';
 	import {
 		cellKey,
 		clueKey,
@@ -36,6 +38,11 @@
 	const index = new WordIndex();
 	const clueCache: Record<string, Record<string, string>> = {};
 
+	const walkModes: { id: WalkMode; label: string }[] = [
+		{ id: 'standard', label: 'Standard' },
+		{ id: 'personalized', label: 'Personalized' }
+	];
+
 	const checkModes: { id: CheckMode; label: string }[] = [
 		{ id: 'word', label: 'Auto word' },
 		{ id: 'cell', label: 'Auto cell' },
@@ -45,6 +52,12 @@
 	const saved = readProgress();
 	const pendingSolved = new SvelteSet(saved?.solved ?? []);
 	const solvedNow = new SvelteSet<string>();
+	bindSolvedKeys(() => {
+		const keys: string[] = [];
+		for (const key of pendingSolved) keys.push(key);
+		for (const key of solvedNow) keys.push(key);
+		return keys;
+	});
 
 	let cursor = $state<{ x: number; y: number; direction: Direction } | null>(saved?.cursor ?? null);
 	let guesses = $state<Record<string, string>>(saved ? guessesFrom(saved.cells) : {});
@@ -52,6 +65,8 @@
 	let clueTitle = $state('');
 	let clueText = $state('Loading word…');
 	let checkMode = $state<CheckMode>(saved?.mode ?? 'off');
+	let walkMode = $state<WalkMode>(saved?.walk ?? 'standard');
+	const walk = readWalk();
 	let menuOpen = $state(false);
 	let menuRoot = $state<HTMLDivElement | null>(null);
 
@@ -73,6 +88,8 @@
 	if (zoom < MIN_ZOOM || zoom > MAX_ZOOM) zoom = 1;
 
 	let saveTimer: number | undefined;
+	let navEpoch = 0;
+	let picking = false;
 
 	let drawRequested = false;
 	const previewCache = new WeakMap<ChunkPreview, HTMLCanvasElement[]>();
@@ -148,14 +165,17 @@
 		return correct ? 'correct' : 'incorrect';
 	}
 
-	function refreshSolvedAt(x: number, y: number) {
+	function refreshSolvedAt(x: number, y: number, credit = false) {
 		const slot = index.wordsAt(x, y);
 		for (const word of [slot?.across, slot?.down]) {
 			if (!word) continue;
 			const key = clueKey(word);
 			const state = wordCheck(word);
-			if (state === 'correct') solvedNow.add(key);
-			else if (state === 'incorrect') solvedNow.delete(key);
+			if (state === 'correct') {
+				const fresh = credit && !solvedNow.has(key);
+				solvedNow.add(key);
+				if (fresh) creditSolved(word);
+			} else if (state === 'incorrect') solvedNow.delete(key);
 		}
 	}
 
@@ -224,6 +244,7 @@
 		return {
 			v: 1,
 			mode: checkMode,
+			walk: walkMode,
 			cursor,
 			view: { zoom, x: position.x, y: position.y },
 			solved: [...solved].sort(),
@@ -273,6 +294,11 @@
 
 	function chooseCheckMode(mode: CheckMode) {
 		checkMode = mode;
+		menuOpen = false;
+	}
+
+	function chooseWalkMode(mode: WalkMode) {
+		walkMode = mode;
 		menuOpen = false;
 	}
 
@@ -381,6 +407,7 @@
 	}
 
 	function selectCell(x: number, y: number) {
+		navEpoch++;
 		if (!isOpenCell(x, y)) return;
 		const slot = index.wordsAt(x, y);
 		let direction: Direction = cursor?.direction ?? 'across';
@@ -396,6 +423,7 @@
 	}
 
 	function moveCursor(stepX: number, stepY: number) {
+		navEpoch++;
 		if (!cursor) return;
 		const x = cursor.x + stepX;
 		const y = cursor.y + stepY;
@@ -404,12 +432,81 @@
 		ensureVisible(x, y);
 	}
 
+	function goToStop(stop: WalkStop) {
+		cursor = { x: stop.x, y: stop.y, direction: stop.direction };
+		ensureVisible(stop.x, stop.y);
+	}
+
+	/**
+	 * Keep the word on screen in this session's list, then move.
+	 * Next in the middle of the list returns to the word already chosen.
+	 * A new word is chosen from the topic buckets, preferring the primary dictionary.
+	 */
+	function adoptStop(here: WalkStop) {
+		if (walk.words.length === 0) {
+			walk.words.push(here);
+			walk.index = 0;
+			return;
+		}
+		if (sameStop(walk.words[walk.index], here)) return;
+		for (let i = walk.words.length - 1; i >= 0; i--) {
+			if (!sameStop(walk.words[i], here)) continue;
+			walk.index = i;
+			return;
+		}
+		walk.words.splice(walk.index + 1, 0, here);
+		walk.index += 1;
+	}
+
+	async function stepPersonalized(word: WordEntry, delta: -1 | 1, epoch: number) {
+		if (picking) return;
+		adoptStop({ x: word.x, y: word.y, direction: word.direction });
+
+		if (delta < 0) {
+			if (walk.index > 0) walk.index -= 1;
+		} else if (walk.index < walk.words.length - 1) {
+			walk.index += 1;
+		} else {
+			picking = true;
+			try {
+				const solved: string[] = [];
+				for (const key of pendingSolved) solved.push(key);
+				for (const key of solvedNow) solved.push(key);
+				const picked = await pickNext({
+					current: word,
+					solved,
+					blocked: (x, y, direction) =>
+						walk.words.some((stop) => sameStop(stop, { x, y, direction }))
+				});
+				if (epoch !== navEpoch) return;
+				const next = picked ?? standardStep(word, 1);
+				const stop: WalkStop = { x: next.x, y: next.y, direction: next.direction };
+				if (!sameStop(walk.words[walk.index], stop)) {
+					walk.words.push(stop);
+					walk.index = walk.words.length - 1;
+				}
+			} finally {
+				picking = false;
+			}
+		}
+
+		if (epoch !== navEpoch) return;
+		writeWalk(walk);
+		goToStop(walk.words[walk.index]);
+	}
+
 	function stepWord(delta: -1 | 1) {
 		const word = activeWord();
 		if (!word) return;
+		if (walkMode === 'personalized') {
+			if (picking) return;
+			navEpoch++;
+			void stepPersonalized(word, delta, navEpoch);
+			return;
+		}
+		navEpoch++;
 		const next = standardStep(word, delta);
-		cursor = { x: next.x, y: next.y, direction: next.direction };
-		ensureVisible(next.x, next.y);
+		goToStop(next);
 	}
 
 	function typeLetter(letter: string) {
@@ -425,7 +522,7 @@
 
 		const cell = wordCell(word, offset);
 		guesses = { ...guesses, [cellKey(cell.x, cell.y)]: letter };
-		refreshSolvedAt(cell.x, cell.y);
+		refreshSolvedAt(cell.x, cell.y, true);
 		if (offset + 1 >= word.length) {
 			cursor = { x: cell.x, y: cell.y, direction: cursor.direction };
 			ensureVisible(cell.x, cell.y);
@@ -663,7 +760,8 @@
 			(cursor?.y ?? 0) +
 			(cursor ? cursor.direction.length : 0) +
 			(guesses ? 1 : 0) +
-			(checkMode === 'word' ? 1 : checkMode === 'cell' ? 2 : 3);
+			(checkMode === 'word' ? 1 : checkMode === 'cell' ? 2 : 3) +
+			(walkMode === 'personalized' ? 4 : 0);
 		if (Number.isFinite(mark)) scheduleSave();
 	});
 
@@ -1020,7 +1118,7 @@
 		<div class="menu" bind:this={menuRoot}>
 			<button
 				type="button"
-				aria-label="Check mode"
+				aria-label="Options"
 				aria-haspopup="menu"
 				aria-expanded={menuOpen}
 				onclick={() => (menuOpen = !menuOpen)}
@@ -1029,6 +1127,18 @@
 			</button>
 			{#if menuOpen}
 				<div class="menu-panel" role="menu">
+					{#each walkModes as mode (mode.id)}
+						<button
+							type="button"
+							role="menuitemradio"
+							aria-checked={walkMode === mode.id}
+							class:selected={walkMode === mode.id}
+							onclick={() => chooseWalkMode(mode.id)}
+						>
+							{mode.label}
+						</button>
+					{/each}
+					<div class="menu-divider" role="separator"></div>
 					{#each checkModes as mode (mode.id)}
 						<button
 							type="button"
@@ -1099,6 +1209,12 @@
 		padding: 4px 0;
 		background: #000;
 		border: 1px solid #444;
+	}
+
+	.menu-divider {
+		height: 1px;
+		margin: 4px 0;
+		background: #444;
 	}
 
 	.menu-panel button {

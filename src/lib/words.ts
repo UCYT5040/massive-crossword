@@ -170,7 +170,7 @@ export class WordIndex {
 	}
 }
 
-/** Standard mode walks the numbered list. A later mode can replace this choice. */
+/** Number order. Personalized mode uses this only when topic buckets are unavailable. */
 export function standardStep(
 	word: WordEntry,
 	delta: -1 | 1
